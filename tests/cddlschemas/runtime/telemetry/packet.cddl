@@ -1,0 +1,18 @@
+packet = #6.55799({
+  0: [+ report<reading>],
+  ? 1: node,
+  ? 2: bstr .cbor reading,
+  * tstr => any
+})
+report<T> = [seq: uint, * [value: T, ? note: tstr]]
+reading = bool / int / float / uint
+node = [id: uint, * node]
+
+channels = [+ [source, + sample]]
+source = {id: uint, code: tstr .size 2 / tstr .size 4}
+sample = (name: tstr, values: [+ (reading / bstr .size 2 / #6.999(bstr))], ? quality: 0..100)
+
+frames = [+ frame]
+frame = {id: uint, * $$extension}
+$$extension //= (state: bool)
+$$extension //= (data: [+ [* reading]])

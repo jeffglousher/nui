@@ -96,6 +96,7 @@ const MessageSendView: FunctionComponent<Props> = ({
 					value={sendSo.getEditorText()}
 					subject={sendSa.subject}
 					onChange={handleValueChange}
+					onCddlChange={sendSo.setCddl}
 				/>
 			</div>
 

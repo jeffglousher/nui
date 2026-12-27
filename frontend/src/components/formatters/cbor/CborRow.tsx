@@ -1,5 +1,6 @@
 import { FunctionComponent, useMemo, memo } from "react"
 import cddlSo from "@/stores/cddl"
+import { useCddlPreference } from "@/hooks/useCddlSchema"
 import { resolveCbor } from "@/utils/cbor/resolve"
 import { useStore } from "@priolo/jon"
 import JsonRow from "../json/JsonRow"
@@ -21,10 +22,8 @@ interface Props {
 const CborRow: FunctionComponent<Props> = ({ text, style, subject }) => {
   const { schemas } = useStore(cddlSo)
 
-  const resolution = useMemo(
-    () => text ? resolveCbor(text, schemas, subject) : undefined,
-    [text, schemas, subject],
-  )
+  useCddlPreference(subject)
+  const resolution = text ? resolveCbor(text, schemas, subject) : undefined
 
   const schemaInfo = useMemo(() => {
     if (!resolution?.schema || !resolution.rule) return null

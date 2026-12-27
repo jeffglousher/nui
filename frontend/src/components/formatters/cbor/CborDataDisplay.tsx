@@ -33,12 +33,13 @@ const CborDataDisplay: FunctionComponent<CborDataDisplayProps> = ({
   const [view, setView] = useState<View>("fields")
 
   // fields view only when the payload matches the selected type
-  const field = useMemo(
+  const shape = useMemo(
     () => decodedData?.valid && schema?.content && selectedRule
-      ? deriveShape(schema.content, selectedRule).field
+      ? deriveShape(schema, selectedRule)
       : undefined,
-    [decodedData?.valid, schema?.content, selectedRule],
+    [decodedData?.valid, schema, selectedRule],
   )
+  const field = shape?.field
 
   const notation = useMemo(
     () => view == "notation" ? toCborNotation(binaryData) : "",
@@ -46,13 +47,14 @@ const CborDataDisplay: FunctionComponent<CborDataDisplayProps> = ({
   )
 
   if (decodedData?.dataJson) {
-    const showing = field ? view : "json"
+    const showing = view == "fields" && !field ? "json" : view
     return (
       <div style={styles.dataDisplay}>
-        {field && (
+        {shape?.error && <div style={styles.errorContainer}>{shape.error}</div>}
+        {binaryData && (
           <div style={styles.viewSwitch}>
             <div style={styles.segmented}>
-              {(["fields", "json", "notation"] as View[]).map(candidate => (
+              {(["fields", "json", "notation"] as View[]).map(candidate => (candidate != "fields" || field) && (
                 <button key={candidate}
                   style={{ ...styles.segment, ...(candidate == showing ? styles.segmentOn : {}) }}
                   title={VIEW_TITLES[candidate]}

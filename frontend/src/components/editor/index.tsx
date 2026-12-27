@@ -2,6 +2,7 @@ import Base64Cmp from "@/components/formatters/base64/Base64Cmp"
 import HexTable from "@/components/formatters/hex/HexTable"
 import ProtobufCmp from "@/components/formatters/protobuf/ProtobufCmp"
 import CborCmp from "@/components/formatters/cbor/CborCmp"
+import type { CddlSelection } from "@/types/Cbor"
 import CborForm from "@/components/formatters/cbor/CborForm"
 import { getEditorLanguage } from "@/stores/stacks/message/utils"
 import { MSG_FORMAT } from "@/utils/editor"
@@ -18,6 +19,8 @@ import { editorOptionsDefault } from "./utils"
 interface Props {
 	format?: MSG_FORMAT
 	value?: string
+	/** original stored bytes while a KV value has not been edited yet */
+	storedPayload?: string
 	readOnly?: boolean
 	/** formats automatically at startup and on FORMAT change */
 	autoFormat?: boolean
@@ -27,6 +30,7 @@ interface Props {
 	/** the subject the payload travels on, which says which CDDL rule it carries */
 	subject?: string
 
+	onCddlChange?: (selection?: CddlSelection) => void
 	onChange?: (value: string) => void
 }
 
@@ -37,11 +41,13 @@ export interface EditorRefProps {
 const EditorCodeBase: ForwardRefRenderFunction<EditorRefProps, Props> = ({
 	format,
 	value,
+	storedPayload,
 	readOnly,
 	autoFormat,
 	diff,
 	className,
 	subject,
+	onCddlChange,
 	onChange,
 }, ref) => {
 
@@ -214,7 +220,9 @@ const EditorCodeBase: ForwardRefRenderFunction<EditorRefProps, Props> = ({
 				subject={subject}
 			/>
 			: <CborForm style={{ flex: 1, overflowY: "auto" }}
+				onCddlChange={onCddlChange}
 				text={value}
+				storedPayload={storedPayload}
 				subject={subject}
 				onChange={onChange}
 			/>

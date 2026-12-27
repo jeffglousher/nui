@@ -7,8 +7,14 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/nats-nui/nui/pkg/logging"
+)
+
+var (
+	ErrInvalidUTF8 = errors.New("invalid UTF-8, save the schema as UTF-8")
+	ErrNotFound    = errors.New("schema not found")
 )
 
 // FileSystemCddlRepo implements CddlRepo using filesystem storage
@@ -39,7 +45,7 @@ func (r *FileSystemCddlRepo) AllInPath(dir string) (map[string]*CddlSchema, erro
 		return nil, fmt.Errorf("failed to create cddl directory %s: %w", dir, err)
 	}
 	schemas := make(map[string]*CddlSchema)
-	skipped := 0
+	failed := 0
 
 	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -62,10 +68,14 @@ func (r *FileSystemCddlRepo) AllInPath(dir string) (map[string]*CddlSchema, erro
 
 		schema, err := r.loadSchemaFromFile(path, id, relPath)
 		if err != nil {
-			// a file that is there but cannot be read is the kind of thing that
-			// looks like the schema never existed, so it is said out loud
-			r.l.Warn("skipping unreadable cddl schema", "path", path, "error", err)
-			skipped++
+			// Keep the filename selectable, without exposing server filesystem paths.
+			r.l.Warn("unreadable cddl schema", "path", path, "error", err)
+			message := "Could not read the file. Check server permissions and refresh."
+			if errors.Is(err, ErrInvalidUTF8) {
+				message = err.Error()
+			}
+			schemas[id] = &CddlSchema{ID: id, Name: relPath, Error: message}
+			failed++
 			return nil
 		}
 
@@ -79,7 +89,7 @@ func (r *FileSystemCddlRepo) AllInPath(dir string) (map[string]*CddlSchema, erro
 		return nil, fmt.Errorf("failed to scan cddl directory: %w", err)
 	}
 
-	r.l.Info("scanned cddl schemas", "dir", dir, "found", len(schemas), "skipped", skipped)
+	r.l.Info("scanned cddl schemas", "dir", dir, "found", len(schemas), "failed", failed)
 	return schemas, nil
 }
 
@@ -99,17 +109,16 @@ func (r *FileSystemCddlRepo) GetByIdInPath(id, dir string) (*CddlSchema, error) 
 	if filepath.IsAbs(cleanID) || cleanID == ".." || strings.HasPrefix(cleanID, ".."+string(filepath.Separator)) {
 		// nobody reaches for a path outside the directory by accident
 		r.l.Warn("refused a cddl schema id pointing outside the schemas directory", "id", id, "dir", dir)
-		return nil, errors.New("schema not found")
+		return nil, ErrNotFound
 	}
 	filePath := filepath.Join(dir, cleanID+".cddl")
 	relPath := filepath.ToSlash(cleanID + ".cddl")
 
-	if _, err := os.Stat(filePath); os.IsNotExist(err) {
-		r.l.Warn("cddl schema not found", "id", id, "path", filePath)
-		return nil, errors.New("schema not found")
-	}
-
 	schema, err := r.loadSchemaFromFile(filePath, filepath.ToSlash(cleanID), relPath)
+	if errors.Is(err, fs.ErrNotExist) {
+		r.l.Warn("cddl schema not found", "id", id, "path", filePath)
+		return nil, ErrNotFound
+	}
 	if err != nil {
 		r.l.Error("cannot read cddl schema", "id", id, "path", filePath, "error", err)
 		return nil, err
@@ -125,9 +134,13 @@ func (r *FileSystemCddlRepo) loadSchemaFromFile(filePath, id, relPath string) (*
 		return nil, fmt.Errorf("failed to read cddl file %s: %w", filePath, err)
 	}
 
+	// JSON encoding would silently replace invalid bytes inside CDDL literals.
+	if !utf8.Valid(content) {
+		return nil, ErrInvalidUTF8
+	}
 	return &CddlSchema{
 		ID:      id,
 		Name:    relPath,
-		Content: string(content),
+		Content: strings.TrimPrefix(string(content), "\uFEFF"),
 	}, nil
 }

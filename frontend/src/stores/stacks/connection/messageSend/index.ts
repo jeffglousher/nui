@@ -68,7 +68,7 @@ const setup = {
 		//#endregion
 
 		publish: async (_: void, store?: MessageSendStore) => {
-			const { payload, error } = toPayload(store.state.text, store.state.format)
+			const { payload, error } = toPayload(store.state.text, store.state.format, store.state.cddl)
 			if (error) {
 				store.setSnackbar({
 					open: true,

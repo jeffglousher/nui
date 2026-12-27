@@ -126,6 +126,7 @@ const SyncView: FunctionComponent<Props> = ({
 						value={syncSa.messageSend}
 						subject={syncSa.subject}
 						onChange={handleSendChange}
+						onCddlChange={syncSo.setCddl}
 					/>
 				</div>
 

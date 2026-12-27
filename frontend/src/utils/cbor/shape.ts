@@ -1,4 +1,5 @@
 import { CBOR } from '@cbortech/cbor'
+import { CborFloat, CborItem, CborTag, type FloatPrecision } from '@cbortech/cbor/ast'
 import { getPreludeRules } from '@cbortech/cbor/cddl'
 import type {
   CddlArrayType,
@@ -12,53 +13,37 @@ import type {
   CddlType1,
   CddlType2,
 } from '@cbortech/cbor/cddl'
-import { compileCddl } from '.'
+import {
+  bignumTag, checkRule, compileCddl, type CompileResult, errorMessage, isTypeRule, needsBignum, parseNotation, ruleType, schemaInfo,
+} from './codec'
+import type { CddlSchema, CddlValidation } from '@/types/Cbor'
 
-/**
- * The shape of a CDDL rule, as the fields an editor can render.
- *
- * A rule describes the data item it accepts, so walking it gives the labels,
- * the types and the constraints a form needs: a payload matching the rule can
- * then be read and written without anyone typing diagnostic notation. What CDDL
- * can say and a widget cannot - `any`, and a rule that refers back to itself -
- * becomes an `any` field, which the editor renders as a small notation box. The
- * fallback is per field rather than for the whole payload.
- */
-
-/** How many times an entry may appear; `{ min: 1, max: 1 }` unless the schema says otherwise */
 export interface CborOccur {
   min: number
   max?: number
 }
 
 export interface CborFieldBase {
-  /** identifies the field within the shape; stable across renders */
   path: string
-  /** the CDDL that produced the field, shown as the type of the input */
   type: string
-  /** the `;` comment written with the member in the schema */
   hint?: string
-  /** the tag numbers wrapping the value, outermost first */
   tags?: number[]
-  /** the value of a `.default` control */
-  defaultValue?: unknown
+  parse?: (text: string) => CborItem
+  check?: (item: CborItem) => CddlValidation
+  defaultValue?: { value: unknown, label: string }
 }
 
 export interface CborTextField extends CborFieldBase {
   kind: 'text'
-  minLength?: number
-  maxLength?: number
-  pattern?: string
 }
 
 export interface CborNumberField extends CborFieldBase {
   kind: 'number'
-  /** the value has no fractional part */
-  integer: boolean
-  /** the value may not fit a JS number, so it is held as a bigint */
-  big?: boolean
-  min?: number
-  max?: number
+  integer?: boolean
+  precisions?: FloatPrecision[]
+  big?: 'allowed' | 'required'
+  min?: 0
+  max?: -1
 }
 
 export interface CborBoolField extends CborFieldBase {
@@ -67,19 +52,14 @@ export interface CborBoolField extends CborFieldBase {
 
 export interface CborBytesField extends CborFieldBase {
   kind: 'bytes'
-  minLength?: number
-  maxLength?: number
 }
 
-/** A value the schema pins: `nil`, `true`, a literal, or a simple value */
 export interface CborConstField extends CborFieldBase {
   kind: 'const'
   value: unknown
-  /** how the value reads in the schema */
   label: string
 }
 
-/** A closed set of values: a choice of literals, or `&(...)` */
 export interface CborEnumField extends CborFieldBase {
   kind: 'enum'
   options: { label: string, value: unknown }[]
@@ -95,16 +75,13 @@ export interface CborArrayField extends CborFieldBase {
   entries: CborEntry[]
 }
 
-/** Alternatives the schema allows in one place: the editor picks one */
 export interface CborChoiceField extends CborFieldBase {
   kind: 'choice'
   options: CborField[]
 }
 
-/** Anything a widget cannot stand for: written as diagnostic notation */
 export interface CborAnyField extends CborFieldBase {
   kind: 'any'
-  /** why no widget was built; unset for a plain `any` */
   reason?: 'recursive' | 'unsupported'
 }
 
@@ -120,82 +97,80 @@ export type CborField =
   | CborChoiceField
   | CborAnyField
 
-/** The key of a map member: fixed by the schema, or left to the editor */
 export type CborEntryKey =
   | { kind: 'fixed', value: unknown, label: string }
   | { kind: 'open', field: CborField }
 
-/** One member of a map, or one position of an array */
 export interface CborEntry {
   path: string
-  /** how the member reads: its name, its key, or its position in an array */
   label: string
-  /** unset for the members of an array, whose position is their key */
   key?: CborEntryKey
   value: CborField
   occur: CborOccur
+  inlineGroup?: boolean
+  cut?: boolean
   hint?: string
 }
 
 export interface CborShape {
-  /** the fields of the rule; unset when the rule was not found or does not compile */
   field?: CborField
   error?: string
 }
 
-/** How deep a rule may nest before the rest of it is left to diagnostic notation */
 const MAX_DEPTH = 12
+const MAX_SHAPE_NODES = 16_384
+export const MAX_FORM_ROWS = 2048
+export const FORM_LIMIT_MESSAGE = `Too many fields to display (limit ${MAX_FORM_ROWS}). Use Text for this value.`
 
 const ONCE: CborOccur = { min: 1, max: 1 }
 
-const SHAPE_CACHE_SIZE = 64
-const shapeCache = new Map<string, CborShape>()
+const shapes = new WeakMap<CompiledSchema, Map<string, CborShape>>()
 
-/**
- * Derive the fields of one rule of a CDDL schema.
- * The result is kept: a list of messages shapes the same rule over and over.
- */
-export function deriveShape(content: string, rule: string): CborShape {
-  const key = `${rule}\u0000${content}`
-  const cached = shapeCache.get(key)
-  if (cached) return cached
+export function deriveShape(schema: CddlSchema | string, rule: string): CborShape {
+  const result = typeof schema == 'string' ? compileCddl(schema) : schemaInfo(schema)
 
-  const shape = buildShape(content, rule)
-  if (shapeCache.size >= SHAPE_CACHE_SIZE) {
-    const oldest = shapeCache.keys().next().value
-    if (oldest != null) shapeCache.delete(oldest)
-  }
-  shapeCache.set(key, shape)
-  return shape
-}
-
-function buildShape(content: string, rule: string): CborShape {
-  const { compiled, error } = compileCddl(content)
+  const { compiled, error } = result
   if (!compiled) return { error: error ?? 'CDDL compile failed' }
 
+  let rules = shapes.get(compiled)
+  if (!rules) {
+    rules = new Map()
+    shapes.set(compiled, rules)
+  }
+  if (!rules.has(rule)) rules.set(rule, buildShape(result, rule))
+  return rules.get(rule)
+}
+
+function buildShape(result: CompileResult, rule: string): CborShape {
+  const { compiled } = result
   const definitions = definitionsOf(compiled, rule)
   if (definitions.length == 0) return { error: `'${rule}' is not a rule of this schema` }
   if (definitions.some(definition => definition.generics?.length)) {
     return { error: `'${rule}' takes generic parameters, so it has no shape of its own` }
   }
 
-  const ctx: Context = { schema: compiled, lines: lineStarts(compiled.source), stack: [rule] }
-  return { field: fieldFromDefinitions(definitions, ctx, { path: '$', scope: null, depth: 0 }) }
+  const ctx: Context = {
+    schema: compiled, stack: [rule], remaining: MAX_SHAPE_NODES,
+    check: fieldChecks(result),
+    lines: lineStarts(compiled.source),
+    comments: new Map(compiled.comments.map(comment => [comment.line, comment])),
+  }
+  try {
+    const field = fieldFromDefinitions(definitions, ctx, { path: '$', scope: null, depth: 0 })
+    return { field: { ...field, parse: text => parseNotation(text, compiled) } }
+  } catch (error) {
+    return { error: errorMessage(error) }
+  }
 }
 
 interface Context {
+  remaining: number
+  check: ReturnType<typeof fieldChecks>
   schema: CompiledSchema
   lines: number[]
-  /** the rules being resolved, innermost last: a name already here is a cycle */
+  comments: Map<number, CompiledSchema['comments'][number]>
   stack: string[]
 }
-
-/** A generic parameter bound to the type it was called with, in the caller's scope */
-interface Binding {
-  node: CddlType1
-  scope: Scope
-}
-type Scope = Map<string, Binding> | null
 
 interface At {
   path: string
@@ -203,38 +178,97 @@ interface At {
   depth: number
 }
 
-/** The definitions of one name: several when the schema extends it with `/=` */
 function fieldFromDefinitions(definitions: readonly CddlRule[], ctx: Context, at: At): CborField {
-  const options = definitions.flatMap(definition => {
-    // a group is not a data item: it only has meaning inlined in a map or an array
-    if (definition.body.kind == 'entry-group') {
-      return [unsupported(ctx, definition.body.group, at, 'unsupported')]
+  const types = definitions.flatMap(definition => ruleType(definition.body)?.alternatives ?? [])
+  if (!types.length) return unsupported(ctx, definitions[0].body, at, 'unsupported')
+  return alternatives(types, ctx, at)
+}
+
+function fieldFromType(type: CddlType, ctx: Context, at: At): CborField {
+  return alternatives(type.alternatives, ctx, at)
+}
+
+function alternatives(types: readonly CddlType1[], ctx: Context, at: At): CborField {
+  const name = ctx.stack[ctx.stack.length - 1]
+  const userRule = ctx.schema.rules.has(name)
+  const options = types.map(node => {
+    const field = fieldFromType1(node, ctx, at)
+    // The full expression distinguishes e.g. two different .size constraints on refresh.
+    if (userRule && types.length > 1) field.type = ctx.schema.source.slice(node.start, node.end)
+    const target = node.target
+    // Primitive alternatives already match by wire type. A whole rule can
+    // constrain tags, generic arguments or a group of several members.
+    if (!userRule) return field
+    const wrapped = (target.kind == 'tagged' || target.kind == 'unwrap') && field.check
+    const major = target.kind == 'major' && field.kind == 'any'
+    if (!node.op && !wrapped && !major) {
+      if (types.length == 1 || field.kind == 'const' || target.kind == 'any') return field
+      if (target.kind == 'ref' && !ctx.schema.rules.has(target.name) && !at.scope?.params.includes(target.name)) return field
     }
-    return definition.body.value.alternatives.map(alternative => fieldFromType1(alternative, ctx, at))
+    return { ...field, check: ctx.check(node, at.scope) }
   })
   return asChoice(options, at)
 }
 
-function fieldFromType(type: CddlType, ctx: Context, at: At): CborField {
-  return asChoice(type.alternatives.map(alternative => fieldFromType1(alternative, ctx, at)), at)
+type Scope = { params: string[], args: CddlType1[], parent?: Scope }
+
+// validate() takes a rule name. Give anonymous field expressions names once
+// per form for widget selection and feedback. Payloads use the original schema.
+function fieldChecks(result: CompileResult) {
+  const { source } = result.compiled
+  const text = ({ start, end }: Span) => source.slice(start, end)
+  let prefix = 'nui-choice-'
+  while (source.includes(prefix)) prefix += 'x'
+  const rules: string[] = []
+  let checks: CompileResult
+  return (node: CddlType1 | Span, scope: Scope, container?: 'map' | 'array'): CborFieldBase['check'] => {
+    const ref = 'target' in node && !node.op ? node.target : undefined
+    if (ref?.kind == 'ref' && !ref.genericArgs && !scope?.params.includes(ref.name)) {
+      return item => checkRule(result, ref.name, item)
+    }
+    let expression = text(node)
+    if (container) expression = container == 'map' ? `{${expression}}` : `[${expression}]`
+    // Bind each argument in the scope of the enclosing generic.
+    for (; scope; scope = scope.parent) {
+      const template = prefix + rules.length
+      rules.push(`${template}<${scope.params}> = ${expression}`)
+      expression = `${template}<${scope.args.map(text)}>`
+    }
+    const rule = prefix + rules.length
+    rules.push(`${rule} = ${expression}`)
+    return item => {
+      checks ??= compileCddl([source, ...rules].join('\n'))
+      return checks.compiled && checkRule(checks, rule, item)
+    }
+  }
 }
 
-/** One alternative: a type, and the range or control operator applied to it */
 function fieldFromType1(type1: CddlType1, ctx: Context, at: At): CborField {
   const field = fieldFromType2(type1.target, ctx, at)
   if (!type1.op || !type1.controller) return field
+  // Operators affect the widget only when they change the kind of input.
+  // The compiled schema checks the actual bounds, sizes and patterns.
   if (type1.op.kind == 'range') {
-    return withRange(field, type1.target, type1.controller, type1.op.inclusive, ctx, sourceOf(ctx, type1))
+    const type = sourceOf(ctx, type1)
+    if (field.kind != 'const') return { kind: 'any', path: field.path, type }
+    const integer = !(field.value instanceof CborFloat)
+    return { kind: 'number', path: field.path, type, integer, big: integer ? 'allowed' : undefined }
   }
-  return withControl(field, type1.op.name, type1.controller, ctx)
+  const { name } = type1.op
+  if (name == 'cat' || name == 'det') return { kind: 'any', path: field.path, type: sourceOf(ctx, type1) }
+  if (name != 'plus' && name != 'eq' && name != 'default') return field
+  const operand = fieldFromType2(type1.controller, ctx, { ...at, depth: at.depth + 1 })
+  return withControl(field, name, operand)
 }
 
 function fieldFromType2(type2: CddlType2, ctx: Context, at: At): CborField {
+  if (--ctx.remaining < 0) throw new Error(FORM_LIMIT_MESSAGE)
   if (at.depth > MAX_DEPTH) return unsupported(ctx, type2, at, 'recursive')
 
   switch (type2.kind) {
-    case 'value':
+    case 'value': {
       return { kind: 'const', ...base(ctx, type2, at), value: literalOf(type2), label: type2.raw }
+    }
 
     case 'ref':
       return fieldFromRef(type2, ctx, at)
@@ -253,13 +287,13 @@ function fieldFromType2(type2: CddlType2, ctx: Context, at: At): CborField {
       return fieldFromEnum(type2, ctx, at)
 
     case 'tagged': {
+      if (typeof type2.tag != 'bigint' || !isSafe(type2.tag)) return unsupported(ctx, type2, at, 'unsupported')
       const inner = fieldFromType(type2.item, ctx, { ...at, depth: at.depth + 1 })
-      const tag = typeof type2.tag == 'bigint' ? Number(type2.tag) : undefined
       // the tag travels with the value: the editor shows it, nobody types it in
       return {
         ...inner,
         ...base(ctx, type2, at),
-        tags: tag == null ? inner.tags : [tag, ...inner.tags ?? []],
+        tags: [Number(type2.tag), ...inner.tags ?? []],
       }
     }
 
@@ -271,10 +305,9 @@ function fieldFromType2(type2: CddlType2, ctx: Context, at: At): CborField {
   }
 }
 
-/** typename, groupname, or a generic parameter standing for one */
 function fieldFromRef(ref: Extract<CddlType2, { kind: 'ref' }>, ctx: Context, at: At): CborField {
-  const bound = at.scope?.get(ref.name)
-  if (bound) return fieldFromType1(bound.node, ctx, { ...at, scope: bound.scope })
+  const index = at.scope?.params.indexOf(ref.name)
+  if (index >= 0) return alternatives([at.scope.args[index]], ctx, { ...at, scope: at.scope.parent })
 
   const shorthand = PRELUDE_SHORTHAND[ref.name]
   if (shorthand && !ctx.schema.rules.has(ref.name)) return shorthand(base(ctx, ref, at))
@@ -282,62 +315,94 @@ function fieldFromRef(ref: Extract<CddlType2, { kind: 'ref' }>, ctx: Context, at
   const definitions = definitionsOf(ctx.schema, ref.name)
   if (definitions.length == 0) return unsupported(ctx, ref, at, 'unsupported')
 
-  // a rule reached while it is still being resolved describes an endless value
   if (ctx.stack.includes(ref.name)) return unsupported(ctx, ref, at, 'recursive')
 
   const scope = bindGenerics(definitions[0], ref.genericArgs, at)
   ctx.stack.push(ref.name)
   try {
     const field = fieldFromDefinitions(definitions, ctx, { ...at, scope, depth: at.depth + 1 })
-    // the name reads better than the body it stands for
     return { ...field, type: sourceOf(ctx, ref), hint: field.hint ?? hintOf(ctx, ref) }
   } finally {
     ctx.stack.pop()
   }
 }
 
-/** `{ ... }` and `[ ... ]`; `//` inside them offers whole groups as alternatives */
 function fieldFromContainer(node: CddlMapType | CddlArrayType, ctx: Context, at: At): CborField {
   const kind = node.kind
   const common = base(ctx, node, at)
   const choices = node.group.choices
 
   if (choices.length <= 1) {
-    return { kind, ...common, entries: entriesOfChoice(choices[0] ?? [], ctx, at, kind) }
+    const entries = entriesOfChoice(choices[0] ?? [], ctx, at, kind)
+    const [only] = entries
+    if (entries.length == 1 && only.inlineGroup && only.occur == ONCE) return { ...only.value, ...common }
+    return { kind, ...common, entries }
   }
-  const options = choices.map<CborField>((choice, index) => {
-    const path = `${at.path}/${index}`
-    return { kind, ...common, path, entries: entriesOfChoice(choice, ctx, { ...at, path }, kind) }
-  })
+  const options = groupOptions(node.group, ctx, at, kind)
   return { kind: 'choice', ...common, options }
 }
 
-/** `~name`: the members of the referenced map or array, inlined here */
+function groupOptions(group: CddlGroup, ctx: Context, at: At, kind: 'map' | 'array') {
+  return group.choices.map<CborField>((choice, index) => {
+    const path = `${at.path}/${index}`
+    const span = { start: choice[0]?.start ?? group.start, end: choice[choice.length - 1]?.end ?? group.start }
+    return {
+      kind, path,
+      type: choice.length ? ctx.schema.source.slice(span.start, span.end) : 'empty',
+      check: group.choices.length > 1 ? ctx.check(span, at.scope, kind) : undefined,
+      entries: entriesOfChoice(choice, ctx, { ...at, path }, kind),
+    }
+  })
+}
+
+function repeatMember(member: CborEntry, outer: CborOccur): CborEntry {
+  const inner = member.occur
+  const min = outer.min * inner.min
+  const max = member.key?.kind == 'fixed' ? 1
+    : outer.max == null || inner.max == null ? undefined : outer.max * inner.max
+  return { ...member, occur: { min, max }, cut: outer.min > 0 && member.cut }
+}
+
+/** Members of a map group can be interleaved with other keys. Show all its
+ * fields and let CDDL enforce which combinations are required. */
+function mapMembers(entry: CborEntry): CborEntry[] {
+  if (!entry.inlineGroup || entry.value.kind != 'choice') return [entry]
+  const groups = entry.value.options
+  // A repeated fixed key needs its own add button so it can disappear once used.
+  if (groups.every(group => group.kind == 'map' && group.entries.length == 1
+    && group.entries[0].occur == ONCE && (entry.occur.max == 1 || group.entries[0].key?.kind != 'fixed'))) {
+    return [entry]
+  }
+  // Each alternative is optional, but can occur as often as the parent group.
+  const occur = { min: 0, max: entry.occur.max }
+  return groups.flatMap(group => group.kind == 'map'
+    ? group.entries.map(member => repeatMember(member, occur)) : [])
+}
+
 function fieldFromUnwrap(unwrap: Extract<CddlType2, { kind: 'unwrap' }>, ctx: Context, at: At): CborField {
   const field = fieldFromRef(unwrap.ref, ctx, at)
+  if (field.tags?.length) return { ...field, tags: field.tags.slice(1), type: sourceOf(ctx, unwrap) }
   if (field.kind != 'map' && field.kind != 'array') return unsupported(ctx, unwrap, at, 'unsupported')
   return { ...field, type: sourceOf(ctx, unwrap) }
 }
 
-/** `&(...)` or `&groupname`: the values of a group, as the set they stand for */
 function fieldFromEnum(node: Extract<CddlType2, { kind: 'enum' }>, ctx: Context, at: At): CborField {
   const group = node.group.kind == 'group'
     ? node.group
-    : groupOfRule(definitionsOf(ctx.schema, node.group.name)[0])
+    : groupOfRules(definitionsOf(ctx.schema, node.group.name))
   if (!group) return unsupported(ctx, node, at, 'unsupported')
 
   const options: { label: string, value: unknown }[] = []
   for (const entry of group.choices.flat()) {
     if (entry.kind != 'entry') return unsupported(ctx, node, at, 'unsupported')
-    const target = entry.value.alternatives[0]?.target
-    if (target?.kind != 'value') return unsupported(ctx, node, at, 'unsupported')
-    options.push({ label: labelOfEntry(entry) ?? target.raw, value: literalOf(target) })
+    const target = fieldFromType(entry.value, ctx, { ...at, depth: at.depth + 1 })
+    if (target.kind != 'const' || target.tags?.length) return unsupported(ctx, node, at, 'unsupported')
+    options.push({ label: labelOfEntry(entry) ?? target.label, value: target.value })
   }
   if (options.length == 0) return unsupported(ctx, node, at, 'unsupported')
   return { kind: 'enum', ...base(ctx, node, at), options }
 }
 
-/** `#N` and `#N.ai`: a major type, sometimes narrowed by its head number */
 function fieldFromMajor(node: Extract<CddlType2, { kind: 'major' }>, ctx: Context, at: At): CborField {
   const common = base(ctx, node, at)
   switch (node.major) {
@@ -378,9 +443,11 @@ function fieldFromSimple(node: Extract<CddlType2, { kind: 'major' }>, ctx: Conte
     case 23:
       return { kind: 'const', ...common, value: undefined, label: 'undefined' }
     case 25:
+      return { kind: 'number', ...common, integer: false, precisions: ['half'] }
     case 26:
+      return { kind: 'number', ...common, integer: false, precisions: ['single'] }
     case 27:
-      return { kind: 'number', ...common, integer: false }
+      return { kind: 'number', ...common, integer: false, precisions: ['double'] }
     default:
       return { kind: 'const', ...common, value: simpleValue(Number(node.ai)), label: `simple(${node.ai})` }
   }
@@ -391,23 +458,27 @@ function entriesOfChoice(
   ctx: Context,
   at: At,
   container: 'map' | 'array',
+  offset = 0,
 ): CborEntry[] {
+  // A group can expand into many optional controls without creating a single row.
+  ctx.remaining -= choice.length
+  if (ctx.remaining < 0 || at.depth > MAX_DEPTH) throw new Error(FORM_LIMIT_MESSAGE)
   const entries: CborEntry[] = []
   for (const entry of choice) {
-    const inlined = inlineOf(entry, ctx, at, container, entries.length)
+    const index = offset + entries.length
+    const inlined = inlineOf(entry, ctx, at, container, index)
     if (inlined) {
       entries.push(...inlined)
       continue
     }
-    entries.push(entryOf(entry as Extract<CddlGroupEntry, { kind: 'entry' }>, ctx, at, container, entries.length))
+    entries.push(entryOf(entry as Extract<CddlGroupEntry, { kind: 'entry' }>, ctx, at, container, index))
   }
-  return entries
+  const members = container == 'map' && (entries.length > 1 || entries[0]?.occur != ONCE)
+    ? entries.flatMap(mapMembers) : entries
+  if (members.length > MAX_FORM_ROWS) throw new Error(FORM_LIMIT_MESSAGE)
+  return members
 }
 
-/**
- * The members an entry contributes to its container rather than holding itself:
- * an inline `( ... )` group, or a bare reference to a group rule.
- */
 function inlineOf(
   entry: CddlGroupEntry,
   ctx: Context,
@@ -415,45 +486,63 @@ function inlineOf(
   container: 'map' | 'array',
   index: number,
 ): CborEntry[] | null {
-  const inline = entry.kind == 'entry-group' ? { group: entry.group, name: null } : groupRefOf(entry, ctx)
+  const inline = entry.kind == 'entry-group' ? { group: entry.group, name: null } : groupRefOf(entry, ctx, at)
   if (!inline) return null
+  if ('scope' in inline) at = { ...at, scope: inline.scope }
 
   if (inline.name) ctx.stack.push(inline.name)
   try {
     const occur = occurOf(entry.occur)
-    const members = inline.group.choices.length > 1
-      ? [groupChoiceEntry(inline.group, ctx, at, container, index)]
-      : entriesOfChoice(inline.group.choices[0] ?? [], ctx, { ...at, depth: at.depth + 1 }, container)
+    const choices = inline.group.choices
+    if (choices.length > 1 || (container == 'array' && entry.occur)) {
+      const group = groupEntry(inline.group, ctx, at, container, index)
+      // Only a single, unrepeated member can take the group's occurrence.
+      // A reference may expand to several members even inside one pair of parentheses.
+      if (group.value.kind == 'array' && group.value.entries.length == 1) {
+        const [member] = group.value.entries
+        if (member.occur == ONCE) return [{ ...member, occur }]
+      }
+      return [{ ...group, occur }]
+    }
+    const members = entriesOfChoice(choices[0] ?? [], ctx, { ...at, depth: at.depth + 1 }, container, index)
 
-    // an optional or repeated group hands its occurrence to each of its members
-    if (occur.min == 1 && occur.max == 1) return members
-    return members.map(member => ({ ...member, occur }))
+    if (occur == ONCE) return members
+
+    // Map keys can interleave. Keep the total bounds for each key.
+    return members.map(member => repeatMember(member, occur))
   } finally {
     if (inline.name) ctx.stack.pop()
   }
 }
 
-/**
- * A member that stands for the members of another rule: a bare `name` naming a
- * group, or `~name` unwrapping the map or the array a name stands for.
- */
-function groupRefOf(entry: CddlGroupEntry, ctx: Context): { group: CddlGroup, name: string } | null {
+function groupRefOf(entry: CddlGroupEntry, ctx: Context, at: At) {
   if (entry.kind != 'entry' || entry.memberKey) return null
   const alternatives = entry.value.alternatives
   if (alternatives.length != 1 || alternatives[0].op) return null
 
   const target = alternatives[0].target
-  const name = target.kind == 'ref' ? target.name : target.kind == 'unwrap' ? target.ref.name : null
-  if (name == null || ctx.stack.includes(name)) return null
-
-  const rule = definitionsOf(ctx.schema, name)[0]
-  if (!rule) return null
-  const group = target.kind == 'unwrap' ? groupOfRule(rule) : rule.body.kind == 'entry-group' ? rule.body.group : undefined
-  return group ? { group, name } : null
+  let ref = target.kind == 'ref' ? target : target.kind == 'unwrap' ? target.ref : null
+  // Unwrapping an alias follows its references to the actual container.
+  for (let depth = at.depth; ref && depth <= MAX_DEPTH; depth++) {
+    const { name, genericArgs } = ref
+    if (ctx.stack.includes(name)) return null
+    const rules = definitionsOf(ctx.schema, name)
+    if (!rules.length) return null
+    if (target.kind != 'unwrap' && isTypeRule(rules)) return null
+    const type = ruleType(rules[0].body)
+    const scope = bindGenerics(rules[0], genericArgs, at)
+    const group = groupOfRules(rules)
+    if (group) return { group, name, scope }
+    const alias = type?.alternatives[0]
+    if (type?.alternatives.length != 1 || alias.op || alias.target.kind != 'ref') return null
+    ref = alias.target
+    at = { ...at, scope }
+  }
+  return null
 }
 
-/** An inline group offering `//` alternatives: one entry holding the choice */
-function groupChoiceEntry(
+/** Keep each repetition together in the form, without introducing an array on the wire. */
+function groupEntry(
   group: CddlGroup,
   ctx: Context,
   at: At,
@@ -462,19 +551,12 @@ function groupChoiceEntry(
 ): CborEntry {
   const path = `${at.path}/${index}`
   const type = sourceOf(ctx, group)
-  const options = group.choices.map<CborField>((choice, choiceIndex) => {
-    const optionPath = `${path}/${choiceIndex}`
-    return {
-      kind: container,
-      path: optionPath,
-      type,
-      entries: entriesOfChoice(choice, ctx, { ...at, path: optionPath, depth: at.depth + 1 }, container),
-    }
-  })
+  const options = groupOptions(group, ctx, { ...at, path, depth: at.depth + 1 }, container)
   return {
     path,
-    label: 'choice',
-    value: { kind: 'choice', path, type, options },
+    label: options.length > 1 ? 'choice' : type,
+    value: options.length > 1 ? { kind: 'choice', path, type, options } : options[0],
+    inlineGroup: true,
     occur: ONCE,
   }
 }
@@ -498,7 +580,7 @@ function entryOf(
 
   const key = keyOf(entry, ctx, { ...at, path })
   const label = name ?? (key.kind == 'fixed' ? key.label : 'entry')
-  return { path, label, key, value, occur, hint }
+  return { path, label, key, value, occur, hint, cut: entry.memberKey?.cut }
 }
 
 function keyOf(
@@ -512,12 +594,18 @@ function keyOf(
   if (memberKey.kind == 'bareword') return { kind: 'fixed', value: memberKey.key, label: memberKey.key }
   if (memberKey.kind == 'value') return { kind: 'fixed', value: literalOf(memberKey.key), label: memberKey.key.raw }
 
-  const target = memberKey.key.target
-  if (target.kind == 'value') return { kind: 'fixed', value: literalOf(target), label: target.raw }
-  return { kind: 'open', field: fieldFromType1(memberKey.key, ctx, { ...at, path, depth: at.depth + 1 }) }
+  const field = alternatives([memberKey.key], ctx, { ...at, path, depth: at.depth + 1 })
+  const literal = field.kind == 'const' ? field : field.kind == 'enum' && field.options.length == 1 ? field.options[0] : null
+  if (!literal) return { kind: 'open', field }
+
+  let value = literal.value
+  if (field.tags?.length) {
+    const item = value instanceof CborItem ? value : CBOR.fromJS(value)
+    value = field.tags.reduceRight<CborItem>((inner, tag) => new CborTag(tag, inner), item)
+  }
+  return { kind: 'fixed', value, label: field.tags?.length ? field.type : literal.label }
 }
 
-/** An entry the schema leaves open: any key, any number of times */
 function openEntry(at: At, index: number, value: CborField, key?: CborField): CborEntry {
   const path = `${at.path}.${index}`
   return {
@@ -529,87 +617,37 @@ function openEntry(at: At, index: number, value: CborField, key?: CborField): Cb
   }
 }
 
-/** `from..to`: the values between two bounds, whatever the ends are written as */
-function withRange(
-  field: CborField,
-  from: CddlType2,
-  to: CddlType2,
-  inclusive: boolean,
-  ctx: Context,
-  type: string,
-): CborField {
-  const min = literalOfType2(from, ctx)
-  const last = literalOfType2(to, ctx)
-  if (typeof min != 'number' || typeof last != 'number') return { ...field, type }
-
-  const max = inclusive ? last : last - 1
-  return {
-    kind: 'number',
-    path: field.path,
-    type,
-    hint: field.hint,
-    tags: field.tags,
-    integer: Number.isInteger(min) && Number.isInteger(max),
-    min,
-    max,
-  }
-}
-
-/** The lengths `.size (a..b)` allows, when that is how the bound is written */
-function lengthsOf(controller: CddlType2, ctx: Context): { min: number, max: number } | undefined {
-  if (controller.kind != 'paren') return undefined
-  const range = controller.type.alternatives[0]
-  if (range?.op?.kind != 'range' || !range.controller) return undefined
-
-  const from = literalOfType2(range.target, ctx)
-  const to = literalOfType2(range.controller, ctx)
-  if (typeof from != 'number' || typeof to != 'number') return undefined
-  return { min: from, max: range.op.inclusive ? to : to - 1 }
-}
-
-function withControl(field: CborField, name: string, controller: CddlType2, ctx: Context): CborField {
-  const value = literalOfType2(controller, ctx)
-  const asNumber = typeof value == 'number' ? value : undefined
-
-  // the parser hands over the operator without its dot
-  switch (name.replace(/^\./, '')) {
-    case 'size': {
-      // `.size 16` is a length, exactly; a range of lengths is written out as
-      // `.size (0..16)`
-      const length = asNumber != null ? { min: asNumber, max: asNumber } : lengthsOf(controller, ctx)
-      if (!length) return field
-      if (field.kind == 'text' || field.kind == 'bytes') {
-        return { ...field, minLength: length.min, maxLength: length.max }
+function withControl(field: CborField, op: string, operand: CborField): CborField {
+  const literal = operand.kind == 'const' && !operand.tags ? operand : undefined
+  const value = literal?.value
+  switch (op) {
+    case 'plus':
+      if (field.kind == 'const' && typeof field.value == 'number' && typeof value == 'number') {
+        const sum = field.value + value
+        if (Number.isSafeInteger(sum)) return { ...field, value: sum, label: String(sum) }
       }
-      // on a number `.size` bounds the width of its encoding
-      if (field.kind == 'number') return { ...field, min: field.min ?? 0, max: 256 ** length.max - 1 }
-      return field
-    }
-    case 'regexp':
-    case 'pcre':
-      return field.kind == 'text' && typeof value == 'string' ? { ...field, pattern: value } : field
-    case 'lt':
-      return field.kind == 'number' && asNumber != null ? { ...field, max: asNumber - 1 } : field
-    case 'le':
-      return field.kind == 'number' && asNumber != null ? { ...field, max: asNumber } : field
-    case 'gt':
-      return field.kind == 'number' && asNumber != null ? { ...field, min: asNumber + 1 } : field
-    case 'ge':
-      return field.kind == 'number' && asNumber != null ? { ...field, min: asNumber } : field
-    case 'eq':
+      return { kind: 'any', path: field.path, type: field.type }
+    case 'eq': {
+      if (!literal) return field
+      let eqValue = value
+      if (field.kind == 'number' && field.big == 'required' && (typeof value == 'number' || typeof value == 'bigint')) {
+        const n = BigInt(value)
+        // Large bignums encode as tag 2/3 natively and match padded bytes numerically.
+        eqValue = needsBignum(n) ? n : bignumTag(n)
+      }
       return {
         kind: 'const',
         path: field.path,
         type: field.type,
         hint: field.hint,
         tags: field.tags,
-        value,
-        label: sourceOf(ctx, controller),
+        value: eqValue,
+        label: literal.label,
       }
+    }
     case 'default':
-      return { ...field, defaultValue: value }
+      return { ...field, defaultValue: literal }
     default:
-      // `.cbor`, `.bits`, `.within`, `.and`, and anything newer: the value still stands
       return field
   }
 }
@@ -620,7 +658,7 @@ function asChoice(options: CborField[], at: At): CborField {
 
   const type = options.map(option => option.type).join(' / ')
   // a choice between literals is a set of values, which reads as a single control
-  if (options.every(option => option.kind == 'const')) {
+  if (options.every(option => option.kind == 'const' && !option.tags?.length && !option.check)) {
     const constants = options as CborConstField[]
     return {
       kind: 'enum',
@@ -634,12 +672,7 @@ function asChoice(options: CborField[], at: At): CborField {
 
 function bindGenerics(rule: CddlRule, args: readonly CddlType1[] | undefined, at: At): Scope {
   if (!rule.generics?.length || !args?.length) return null
-  const scope = new Map<string, Binding>()
-  rule.generics.forEach((name, index) => {
-    const node = args[index]
-    if (node) scope.set(name, { node, scope: at.scope })
-  })
-  return scope
+  return { params: rule.generics, args: [...args], parent: at.scope }
 }
 
 function definitionsOf(schema: CompiledSchema, name: string): readonly CddlRule[] {
@@ -682,47 +715,31 @@ function labelOfEntry(entry: Extract<CddlGroupEntry, { kind: 'entry' }>): string
   return target.kind == 'value' && target.type == 'text' ? target.value : undefined
 }
 
+/** A named group includes every alternative added with //=. */
+function groupOfRules(rules: readonly CddlRule[]): CddlGroup | undefined {
+  const first = groupOfRule(rules[0])
+  if (!first || rules.length == 1) return first
+  return { ...first, choices: rules.flatMap(rule => groupOfRule(rule)?.choices ?? []) }
+}
+
 function groupOfRule(rule?: CddlRule): CddlGroup | undefined {
   if (!rule) return undefined
-  if (rule.body.kind == 'entry-group') return rule.body.group
-  const target = rule.body.value.alternatives[0]?.target
+  const { body } = rule
+  if (body.kind == 'entry-group' && !body.occur) return body.group
+  if (body.occur || body.kind == 'entry' && body.memberKey) {
+    return { kind: 'group', start: body.start, end: body.end, choices: [[body]] }
+  }
+  const target = ruleType(body)?.alternatives[0]?.target
   if (target?.kind == 'array' || target?.kind == 'map') return target.group
   return undefined
 }
 
 function literalOf(value: Extract<CddlType2, { kind: 'value' }>): unknown {
+  if (value.type == 'float') return new CborFloat(value.value)
   if (value.type != 'int') return value.value
   return typeof value.value == 'bigint' && isSafe(value.value) ? Number(value.value) : value.value
 }
 
-function literalOfType2(type2: CddlType2, ctx: Context): unknown {
-  if (type2.kind == 'value') return literalOf(type2)
-  if (type2.kind == 'major') return simpleOfMajor(type2)
-  if (type2.kind != 'ref') return undefined
-
-  // `true`, `false` and `nil` are prelude names before they are values
-  const rule = definitionsOf(ctx.schema, type2.name)[0]
-  const target = rule?.body.kind == 'entry' ? rule.body.value.alternatives[0]?.target : undefined
-  if (target?.kind == 'value') return literalOf(target)
-  return target?.kind == 'major' ? simpleOfMajor(target) : undefined
-}
-
-/** The value of a major 7 head number, when it names one */
-function simpleOfMajor(node: Extract<CddlType2, { kind: 'major' }>): unknown {
-  if (node.major != 7 || typeof node.ai != 'bigint') return undefined
-  switch (Number(node.ai)) {
-    case 20:
-      return false
-    case 21:
-      return true
-    case 22:
-      return null
-    default:
-      return undefined
-  }
-}
-
-/** A CBOR simple value other than the four the prelude names */
 function simpleValue(value: number): unknown {
   return new CBOR.Simple(value)
 }
@@ -741,26 +758,19 @@ function sourceOf(ctx: Context, node: Span): string {
   return text.length > 60 ? `${text.slice(0, 57)}...` : text
 }
 
-/**
- * The comment written with a node: on its line, or on the lines just above it.
- * A schema explains its members in `;` comments, which is the closest thing
- * CDDL has to the help text of a field.
- */
 function hintOf(ctx: Context, node: Span): string | undefined {
-  const trailing = ctx.schema.comments.find(
-    comment => comment.start >= node.end && comment.line == lineOf(ctx.lines, node.end),
-  )
-  if (trailing) return trailing.text.trim()
+  const trailing = ctx.comments.get(lineOf(ctx.lines, node.end))
+  if (trailing && trailing.start >= node.end) return trailing.text.trim()
 
   const above: string[] = []
   for (let line = lineOf(ctx.lines, node.start) - 1; line >= 1; line--) {
-    const comment = ctx.schema.comments.find(candidate => candidate.line == line)
+    const comment = ctx.comments.get(line)
     if (!comment) break
     // a comment sharing its line with code belongs to that code, not to this node
     if (ctx.schema.source.slice(ctx.lines[line - 1], comment.start).trim().length > 0) break
-    above.unshift(comment.text.trim())
+    above.push(comment.text.trim())
   }
-  return above.length > 0 ? above.join(' ') : undefined
+  return above.length > 0 ? above.reverse().join(' ') : undefined
 }
 
 function lineStarts(source: string): number[] {
@@ -771,7 +781,6 @@ function lineStarts(source: string): number[] {
   return starts
 }
 
-/** The line holding an offset, counted from 1 as the tokenizer does */
 function lineOf(starts: number[], offset: number): number {
   let low = 0
   let high = starts.length - 1
@@ -790,13 +799,13 @@ function lineOf(starts: number[], offset: number): number {
 const PRELUDE_SHORTHAND: Record<string, (common: CborFieldBase) => CborField> = {
   bool: common => ({ kind: 'bool', ...common }),
   int: common => ({ kind: 'number', ...common, integer: true }),
-  number: common => ({ kind: 'number', ...common, integer: false }),
+  number: common => ({ kind: 'number', ...common }),
   float: common => ({ kind: 'number', ...common, integer: false }),
-  'float16-32': common => ({ kind: 'number', ...common, integer: false }),
-  'float32-64': common => ({ kind: 'number', ...common, integer: false }),
-  integer: common => ({ kind: 'number', ...common, integer: true, big: true }),
-  unsigned: common => ({ kind: 'number', ...common, integer: true, big: true, min: 0 }),
-  bigint: common => ({ kind: 'number', ...common, integer: true, big: true }),
-  biguint: common => ({ kind: 'number', ...common, integer: true, big: true, min: 0 }),
-  bignint: common => ({ kind: 'number', ...common, integer: true, big: true, max: -1 }),
+  'float16-32': common => ({ kind: 'number', ...common, integer: false, precisions: ['half', 'single'] }),
+  'float32-64': common => ({ kind: 'number', ...common, integer: false, precisions: ['single', 'double'] }),
+  integer: common => ({ kind: 'number', ...common, integer: true, big: 'allowed' }),
+  unsigned: common => ({ kind: 'number', ...common, integer: true, big: 'allowed', min: 0 }),
+  bigint: common => ({ kind: 'number', ...common, integer: true, big: 'required' }),
+  biguint: common => ({ kind: 'number', ...common, integer: true, big: 'required', min: 0 }),
+  bignint: common => ({ kind: 'number', ...common, integer: true, big: 'required', max: -1 }),
 }

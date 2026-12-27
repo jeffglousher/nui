@@ -3,6 +3,7 @@ import { ProtobufValidator } from '@/utils/protobuf/validation'
 
 const STORAGE_KEY = 'nats-cddl-patterns'
 const STORAGE_VERSION = 1
+const CACHE_CONFIDENCE_THRESHOLD = 0.5
 const CLEANUP_MIN_CONFIDENCE = 0.2
 const MIN_TERMINALS_FOR_PATTERN_LEARNING = 5
 const MAX_PATTERN_TO_TERMINAL_RATIO = 0.3
@@ -28,6 +29,7 @@ interface SerializedNode {
 export class CddlTopicCache {
   private trie = new TopicTrie()
   private dirty = false
+  private listeners = new Set<() => void>()
   private saveOnUnload = () => this.save()
   private onStorageChange = (event: StorageEvent) => {
     if (event.storageArea !== localStorage) return
@@ -35,6 +37,7 @@ export class CddlTopicCache {
     this.trie = new TopicTrie()
     this.dirty = false
     this.load()
+    this.notify()
   }
 
   constructor() {
@@ -52,20 +55,33 @@ export class CddlTopicCache {
     }
   }
 
+  subscribe = (listener: () => void) => {
+    this.listeners.add(listener)
+    return () => this.listeners.delete(listener)
+  }
+
+  private notify() {
+    this.listeners.forEach(listener => listener())
+  }
+
+  preferred(topic?: string) {
+    const match = topic && this.lookup(topic)
+    return match && match.confidence > CACHE_CONFIDENCE_THRESHOLD ? match : null
+  }
+
   lookup(topic: string): SchemaMapping | null {
     return this.trie.lookup(topic)
   }
 
   onSuccessfulDecode(topic: string, schema: string, rule: string): void {
-    const validation = ProtobufValidator.validateAndSanitizeAll(topic, schema, rule)
-    if (!validation.isValid || !validation.sanitized) return
-
-    const { topic: sanitizedTopic, schema: sanitizedSchema, messageType: sanitizedRule } = validation.sanitized
+    if (!ProtobufValidator.validateTopic(topic).isValid || !schema || !rule) return
     try {
-      this.trie.insert(sanitizedTopic, sanitizedSchema, sanitizedRule)
-      this.learnPatterns(sanitizedTopic, sanitizedSchema, sanitizedRule)
+      // A validated rule replaces any low-confidence mapping, even for the same file.
+      this.trie.insertMapping(topic, schema, rule, true)
+      this.learnPatterns(topic, schema, rule)
       this.dirty = true
       this.save()
+      this.notify()
     } catch (error) {
       console.warn('Failed to cache successful CDDL decode:', error)
     }
@@ -77,6 +93,7 @@ export class CddlTopicCache {
     this.trie.updateConfidence(topic, false)
     this.dirty = true
     this.save()
+    this.notify()
   }
 
   getStats() {
@@ -89,6 +106,7 @@ export class CddlTopicCache {
     if (typeof localStorage !== 'undefined') {
       localStorage.removeItem(STORAGE_KEY)
     }
+    this.notify()
   }
 
   private learnPatterns(topic: string, schema: string, rule: string): void {
@@ -103,16 +121,16 @@ export class CddlTopicCache {
   }
 
   private findSimilarTopics(currentTopic: string, schema: string, rule: string): string[] {
+    const depth = currentTopic.split('.').length
     const similarTopics: string[] = []
     const traverseNode = (node: TrieNode, path: string[] = []) => {
-      if (node.isTerminal && node.mapping) {
+      if (path.length == depth) {
         const mapping = node.mapping
-        if (mapping.schema === schema && mapping.messageType === rule && mapping.confidence === 1.0) {
-          const topicPath = path.join('.')
-          if (topicPath !== currentTopic && topicPath.length > 0) {
-            similarTopics.push(topicPath)
-          }
+        if (node.isTerminal && mapping?.schema === schema && mapping.messageType === rule && mapping.confidence === 1) {
+          const topic = path.join('.')
+          if (topic !== currentTopic) similarTopics.push(topic)
         }
+        return
       }
       if (node.children) {
         for (const [segment, childNode] of node.children) {

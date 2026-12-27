@@ -19,6 +19,7 @@ const CborCmp: FunctionComponent<Props> = ({ text, style, subject }) => {
     selectedRule,
     decodedData,
     isLoadingSchemas,
+    schemaLoadError,
     showSchemaControls,
     availableRules,
     selectedSchema,
@@ -52,6 +53,7 @@ const CborCmp: FunctionComponent<Props> = ({ text, style, subject }) => {
           selectedRule={selectedRule}
           availableRules={availableRules}
           isLoadingSchemas={isLoadingSchemas}
+          schemaLoadError={schemaLoadError}
           onSchemaChange={setSelectedSchemaId}
           onRuleChange={setSelectedRule}
           onRefreshSchemas={refreshSchemas}

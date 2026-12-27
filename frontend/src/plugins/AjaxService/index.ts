@@ -32,6 +32,7 @@ export interface CallOptions {
     noCamel?: boolean
     /** disable the parsing of the request from camel case to snake case */
     noSnake?: boolean
+    responseType?: "json" | "text"
 }
 
 const httpUrlBuilder = () => {
@@ -91,7 +92,7 @@ export class AjaxService {
         }
         const headers = {
             "Content-Type": "application/json",
-            "Accept": "application/json",
+            "Accept": options.responseType === "text" ? "text/plain" : "application/json",
         }
 
         // ENCODE URL PATH COMPONENTS
@@ -131,7 +132,9 @@ export class AjaxService {
             if (options.loading) (<LoadBaseStore>options.store)?.setLoadingState?.(LOAD_STATE.IDLE)
         }
 
-        // GET DATA
+        // Error responses still use the API’s JSON envelope.
+        if (response.ok && options.responseType === "text") return response.text()
+
         let ret = null
         let jsonError: string = null
         try {

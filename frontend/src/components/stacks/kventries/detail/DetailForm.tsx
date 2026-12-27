@@ -47,7 +47,9 @@ const DetailForm: FunctionComponent<Props> = ({
 		<EditorCode
 			ref={refEditor}
 			value={payload}
+			storedPayload={!inRead && kventrySa.editorText == null ? (kventry.payload ?? "") : undefined}
 			onChange={handlePayloadChange}
+			onCddlChange={kventrySo.setCddl}
 			format={kventrySa.format}
 			readOnly={inRead}
 			autoFormat={autoFormat}
