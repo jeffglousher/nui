@@ -1,9 +1,23 @@
 import { describe, expect, it, vi } from 'vitest';
+import cddl from '@/api/cddl';
 import { encodeUrl } from './utils';
 
-
+vi.mock('@/stores/log', () => ({ default: { add: vi.fn() } }));
+vi.mock('@priolo/jack', () => ({ LOAD_STATE: {} }));
 
 describe('AjaxService', () => {
+
+	it('reads raw CDDL as text and preserves JSON errors', async ({ onTestFinished }) => {
+		const source = 'reading = uint ; 温度\n';
+		const fetch = vi.spyOn(globalThis, 'fetch')
+			.mockResolvedValueOnce(new Response(source))
+			.mockResolvedValueOnce(Response.json({ error: 'missing file' }, { status: 404 }));
+		onTestFinished(() => fetch.mockRestore());
+
+		await expect(cddl.getContent('nested/my file')).resolves.toBe(source);
+		expect(fetch.mock.calls[0][0]).toMatch(/cddl\/nested\/my%20file\?format=raw$/);
+		await expect(cddl.getContent('missing')).rejects.toBe('missing file');
+	});
 
 	describe('encodeUrl', () => {
 

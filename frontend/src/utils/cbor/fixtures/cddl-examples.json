@@ -1,0 +1,20 @@
+{
+  "reputon": {
+    "schemas": [
+      "reputation-object = {\n  reputation-context,\n  reputon-list\n}\n\nreputation-context = (\n  application: text\n)\n\nreputon-list = (\n  reputons: reputon-array\n)\n\nreputon-array = [* reputon]\n\nreputon = {\n  rater-value,\n  assertion-value,\n  rated-value,\n  rating-value,\n  ? conf-value,\n  ? normal-value,\n  ? sample-value,\n  ? gen-value,\n  ? expire-value,\n  * ext-value,\n}\n\nrater-value = ( rater: text )\nassertion-value = ( assertion: text )\nrated-value = ( rated: text )\nrating-value = ( rating: float16 )\nconf-value = ( confidence: float16 )\nnormal-value = ( normal-rating: float16 )\nsample-value = ( sample-size: uint )\ngen-value = ( generated: uint )\nexpire-value = ( expires: uint )\next-value = ( text => any )",
+      "reputation-object = {\n  application: text\n  reputons: [* reputon]\n}\n\nreputon = {\n  rater: text\n  assertion: text\n  rated: text\n  rating: float16\n  ? confidence: float16\n  ? normal-rating: float16\n  ? sample-size: uint\n  ? generated: uint\n  ? expires: uint\n  * text => any\n}"
+    ],
+    "text": "{\"application\":\"conchometry\",\"reputons\":[{\"rater\":\"Ephthianura\",\"assertion\":\"codding\",\"rated\":\"sphaerolitic\",\"rating\":0.34133473256800795,\"confidence\":0.9481983064298332,\"expires\":1568,\"unplaster\":\"grassy\"},{\"rater\":\"nonchargeable\",\"assertion\":\"raglan\",\"rated\":\"alienage\",\"rating\":0.5724646875815566,\"sample-size\":3514,\"Aldebaran\":\"unchurched\",\"puruloid\":\"impersonable\",\"uninfracted\":\"pericarpoidal\",\"schorl\":\"Caro\"},{\"rater\":\"precollectable\",\"assertion\":\"Merat\",\"rated\":\"thermonatrite\",\"rating\":0.19164006323936977,\"confidence\":0.6065252103391268,\"normal-rating\":0.5187773690879303,\"generated\":899,\"speedy\":\"solidungular\",\"noviceship\":\"medicine\",\"checkrow\":\"epidictic\"}]}"
+  },
+  "locations": {
+    "schema": "root = [2*2 {\n  precision: text,\n  Latitude: float,\n  Longitude: float,\n  Address: text,\n  City: text,\n  State: text,\n  Zip: text,\n  Country: text\n}]",
+    "text": "[{\"precision\": \"pyrosphere\", \"Latitude\": 0.5399712314350172,\n  \"Longitude\": 0.5157523963028087, \"Address\": \"resow\",\n  \"City\": \"problemwise\", \"State\": \"martyrlike\", \"Zip\": \"preprove\",\n  \"Country\": \"Pace\"},\n {\"precision\": \"unrigging\", \"Latitude\": 0.10422704368372193,\n  \"Longitude\": 0.6279808663725834, \"Address\": \"picturedom\",\n  \"City\": \"decipherability\", \"State\": \"autometry\", \"Zip\": \"pout\",\n  \"Country\": \"wimple\"}]"
+  },
+  "image": {
+    "schemas": [
+      "root = { image }\n\nimage = (\n  Image: {\n    size,\n    Title: text,\n    thumbnail,\n    IDs: [* int]\n  }\n)\n\nsize = (\n  Width: 0..1280\n  Height: 0..1024\n)\n\nthumbnail = (\n  Thumbnail: {\n    size,\n    Url: ~uri\n  }\n)",
+      "root = {\n  Image: {\n    size, Title: text,\n    Thumbnail: { size, Url: ~uri },\n    IDs: [* int]\n  }\n}\n\nsize = (\n  Width: 0..1280,\n  Height: 0..1024,\n)"
+    ],
+    "text": "{\"Image\": {\"Width\": 566, \"Height\": 516, \"Title\": \"leisterer\",\n  \"Thumbnail\": {\"Width\": 1111, \"Height\": 176, \"Url\": 32(\"scrog\")},\n  \"IDs\": []}}"
+  }
+}

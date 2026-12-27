@@ -8,7 +8,7 @@ import { utils } from "@priolo/jack"
 import { mixStores, StoreOf } from "@priolo/jon"
 import { KVEntriesState, KVEntriesStore } from "."
 import { toCborNotation } from "../../../utils/cbor"
-import { MSG_FORMAT, toEditorText, toPayload } from "../../../utils/editor"
+import { cborForSend, MSG_FORMAT, toEditorText, toPayload } from "../../../utils/editor"
 import editorSetup from "../editorBase"
 import loadBaseSetup, { LoadBaseStore } from "../loadBase"
 
@@ -88,8 +88,10 @@ const setup = {
 
 		/** the value to store, encoded from the edited text; the stored one when nothing was edited */
 		getPayloadToSave(_: void, store?: KVEntryStore): { payload?: string, error?: string } {
-			if (store.state.editorText == null) return { payload: store.state.kventry?.payload ?? "" }
-			return toPayload(store.state.editorText, store.state.format)
+			const { editorText, format, cddl, kventry } = store.state
+			if (editorText != null) return toPayload(editorText, format, cddl)
+			if (format == MSG_FORMAT.CBOR) return cborForSend({ payload: store.getKVSelect()?.payload ?? "" }, cddl)
+			return { payload: kventry?.payload ?? "" }
 		},
 	},
 

@@ -23,7 +23,8 @@ const setup = {
 
       try {
         const backendSchemas = await cddlApi.index()
-        const prepared = backendSchemas.map((schema) => prepareCddlSchema(schema))
+        // The API enumerates a Go map. Keep the same files inside the probe limit on reload.
+        const prepared = backendSchemas.map(prepareCddlSchema).sort((a, b) => a.name.localeCompare(b.name))
         store.setSchemas(prepared)
 
         const broken = prepared.filter(schema => schema.error)
@@ -39,12 +40,12 @@ const setup = {
           logSo.add({
             type: MESSAGE_TYPE.ERROR,
             title: "CDDL",
-            body: `${schema.name} will not compile, so its rules cannot be used`,
+            body: `Cannot use ${schema.name}`,
             data: schema.error,
           })
         }
       } catch (err) {
-        const errorMessage = err instanceof Error ? err.message : "Failed to load schemas"
+        const errorMessage = typeof err == "string" ? err : err instanceof Error ? err.message : "Failed to load schemas"
         store.setError(errorMessage)
         logSo.add({
           type: MESSAGE_TYPE.ERROR,

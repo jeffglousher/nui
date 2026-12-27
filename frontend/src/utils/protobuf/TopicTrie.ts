@@ -146,11 +146,15 @@ export class TopicTrie {
       throw new Error('Validation passed but sanitized data is missing')
     }
     
-    const { topic: sanitizedTopic, schema: sanitizedSchema, messageType: sanitizedMessageType } = validation.sanitized
-    
-    const segments = sanitizedTopic.split('.')
+    const clean = validation.sanitized
+    this.insertMapping(clean.topic, clean.schema, clean.messageType)
+  }
+
+  /** Store a validated mapping without applying Protobuf naming rules to other formats. */
+  insertMapping(topic: string, schema: string, messageType: string, replace = false): void {
+    const segments = topic.split('.')
     if (segments.length > this.maxDepth) {
-      console.warn(`Topic too deep (${segments.length} > ${this.maxDepth}): ${sanitizedTopic}`)
+      console.warn(`Topic too deep (${segments.length} > ${this.maxDepth}): ${topic}`)
       return
     }
     
@@ -169,14 +173,14 @@ export class TopicTrie {
     }
     
     // Store or update mapping at terminal node
-    if (current.mapping && current.mapping.schema === sanitizedSchema && current.mapping.messageType === sanitizedMessageType) {
+    if (!replace && current.mapping && current.mapping.schema === schema && current.mapping.messageType === messageType) {
       // Update existing
       current.mapping.confidence = Math.min(MAX_CONFIDENCE, current.mapping.confidence + CONFIDENCE_INCREMENT_SUCCESS)
     } else {
       // Create new mapping
       current.mapping = {
-        schema: sanitizedSchema,
-        messageType: sanitizedMessageType,
+        schema,
+        messageType,
         confidence: MAX_CONFIDENCE
       }
       current.isTerminal = true

@@ -6,4 +6,5 @@ type CddlSchema struct {
 	Name        string `json:"name"`
 	Content     string `json:"content"`
 	Description string `json:"description,omitempty"`
+	Error       string `json:"error,omitempty"`
 }

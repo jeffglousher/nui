@@ -13,6 +13,10 @@ const CborDecoder: FunctionComponent<CborDecoderProps> = ({
   schema,
   binaryData,
 }) => {
+  if (decodedData?.validationWarnings?.length) {
+    return <div role="status" style={styles.errorContainer}>{decodedData.validationWarnings.join(" ")}</div>
+  }
+
   if (decodedData?.validationErrors?.length) {
     return (
       <div style={styles.errorContainer}>

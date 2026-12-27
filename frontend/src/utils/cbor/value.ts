@@ -1,23 +1,19 @@
 import { CBOR } from '@cbortech/cbor'
-import { CborEntry, CborField } from './shape'
-import { binaryStringToBytes, bytesToBinaryString } from '.'
+import { CborArray, CborFloat, CborItem, CborMap, CborTag, CborUint, type FloatPrecision } from '@cbortech/cbor/ast'
+import { CborEntry, CborField, type CborOccur, FORM_LIMIT_MESSAGE, MAX_FORM_ROWS } from './shape'
+import {
+  bignumTag, bignumValue, binaryStringToBytes, bytesToBinaryString, errorMessage, floatRoundTrips, floatText,
+  formatCborItem, hexBytes, needsBignum, parseNotation, toHex, wireCbor,
+} from './codec'
 
-/**
- * The values held by the fields of a shape.
- *
- * A leaf keeps what was typed rather than what it means, so half-written input
- * survives a render and nothing is rounded on the way through. Meaning is given
- * by `toJsValue`, which reads a value tree against the shape that produced it
- * and reports, per field, whatever it cannot make sense of.
- */
-
-/** How the text of a byte string is written */
 export type BytesEncoding = 'hex' | 'utf8' | 'base64'
 
 export interface CborScalarValue {
   kind: 'scalar'
   text: string
   encoding?: BytesEncoding
+  /** Retain widths, chunk boundaries and explicit bignums until this leaf changes. */
+  source?: CborItem
 }
 
 export interface CborBoolValue {
@@ -25,19 +21,22 @@ export interface CborBoolValue {
   on: boolean
 }
 
-/** A value the schema pins: there is nothing to hold */
 export interface CborConstValue {
   kind: 'const'
+  source?: CborItem
 }
 
 export interface CborEnumValue {
   kind: 'enum'
   index: number
+  source?: CborItem
 }
 
 export interface CborRowsValue {
   kind: 'rows'
   rows: CborRow[]
+  indefiniteLength?: boolean
+  encodingWidth?: CborArray['encodingWidth']
 }
 
 export interface CborChoiceValue {
@@ -46,80 +45,92 @@ export interface CborChoiceValue {
   value: CborValue
 }
 
-export type CborValue =
+export type CborValue = (
   | CborScalarValue
   | CborBoolValue
   | CborConstValue
   | CborEnumValue
   | CborRowsValue
   | CborChoiceValue
+) & { tagWidths?: CborTag['encodingWidth'][] }
 
-/** One member of a map or one item of an array, filling one entry of the shape */
 export interface CborRow {
-  /** identifies the row across renders, so editing one does not disturb the others */
   id: number
-  /** the entry of the shape the row fills */
   entry: number
-  /** the key, when the entry leaves it open */
   key?: CborValue
+  fixedKey?: CborItem
   value: CborValue
 }
 
 export interface CborValueError {
   path: string
   message: string
-  /**
-   * `missing` is a field nobody has filled in yet, which is where every form
-   * starts and is nothing to complain about; `invalid` is a field holding
-   * something its schema will not take, which is worth saying out loud.
-   */
+  target?: CborValue
   kind: 'missing' | 'invalid'
 }
 
-export interface CborValueResult {
-  /** unset when the fields do not hold a value yet */
-  value?: unknown
-  errors: CborValueError[]
-}
-
 export interface CborNotationResult {
-  /** the diagnostic notation of the value; unset while a field is in error */
   text?: string
   errors: CborValueError[]
 }
 
 let nextRowId = 1
 
-/** The value a field starts from: its `.default`, or the empty form of its type */
+/** An absent member still needs an add button. Replacing it with the first row
+ * takes no extra slot. Repeated rows and menu options each take one. */
+function containerSlots(entries: CborEntry[], rows: { entry: number }[]) {
+  return entries.length + rows.length - new Set(rows.map(row => row.entry)).size
+}
+
+export function formSize(field: CborField, value?: CborValue): number {
+  if (field.kind == 'enum') return field.options.length
+  if (field.kind == 'choice') {
+    const chosen = value?.kind == 'choice' ? value : undefined
+    return field.options.length + formSize(field.options[chosen?.option ?? 0], chosen?.value)
+  }
+  if (field.kind != 'map' && field.kind != 'array') return 0
+  if (value?.kind == 'rows') {
+    let size = containerSlots(field.entries, value.rows)
+    for (const row of value.rows) size += childSize(field.entries[row.entry], row)
+    return size
+  }
+  return field.entries.reduce((sum, entry) =>
+    sum + (entry.occur.min ? entry.occur.min * (1 + childSize(entry)) : 1), 0)
+}
+
+export function childSize(entry: CborEntry, row?: CborRow): number {
+  const key = entry.key?.kind == 'open' ? formSize(entry.key.field, row?.key) : 0
+  return key + formSize(entry.value, row?.value)
+}
+
+/** A .default describes an omitted member and must not be written explicitly. */
 export function emptyValue(field: CborField): CborValue {
+  if (formSize(field) > MAX_FORM_ROWS) throw new Error(FORM_LIMIT_MESSAGE)
   switch (field.kind) {
     case 'bool':
-      return { kind: 'bool', on: field.defaultValue === true }
+      return { kind: 'bool', on: false }
 
     case 'const':
       return { kind: 'const' }
 
-    case 'enum': {
-      const index = field.options.findIndex(option => sameValue(option.value, field.defaultValue))
-      return { kind: 'enum', index: index < 0 ? 0 : index }
-    }
+    case 'enum':
+      return { kind: 'enum', index: 0 }
 
     case 'map':
     case 'array':
-      return { kind: 'rows', rows: field.entries.flatMap((entry, index) => requiredRows(entry, index)) }
+      return { kind: 'rows', rows: field.entries.flatMap(requiredRows) }
 
     case 'choice':
       return { kind: 'choice', option: 0, value: emptyValue(field.options[0]) }
 
     case 'bytes':
-      return { kind: 'scalar', text: defaultText(field.defaultValue), encoding: 'hex' }
+      return { kind: 'scalar', text: '', encoding: 'hex' }
 
     default:
-      return { kind: 'scalar', text: defaultText(field.defaultValue) }
+      return { kind: 'scalar', text: '' }
   }
 }
 
-/** A row filling one entry of a map or an array */
 export function rowOf(entry: CborEntry, index: number): CborRow {
   return {
     id: nextRowId++,
@@ -129,141 +140,249 @@ export function rowOf(entry: CborEntry, index: number): CborRow {
   }
 }
 
-/** What a field means, read against the shape that produced it */
-export function toJsValue(field: CborField, value: CborValue): CborValueResult {
-  const errors: CborValueError[] = []
-  const read = readValue(field, value, errors)
-  return errors.length > 0 ? { errors } : { value: read, errors }
-}
-
-/**
- * The diagnostic notation of what the fields hold.
- * Notation is the text every card carries for a CBOR payload, so the form hands
- * back the same thing the notation editor would, and the two can be swapped.
- */
 export function toNotation(field: CborField, value: CborValue): CborNotationResult {
-  const { value: read, errors } = toJsValue(field, value)
-  if (errors.length > 0) return { errors }
-
+  const errors: CborValueError[] = []
   try {
-    return { text: CBOR.stringify(read, { indent: 2 }), errors }
+    const item = readValue(field, value, errors, field.parse ?? parseNotation)
+    if (!errors.length) return { text: formatCborItem(item, 2), errors }
   } catch (error) {
-    return { errors: [{ path: field.path, message: messageOf(error), kind: 'invalid' }] }
+    fail(errors, field.path, errorMessage(error))
   }
+  return { errors }
 }
 
-/** The bytes of what the fields hold, as the payload a card sends */
-export function toPayloadOfValue(field: CborField, value: CborValue): { payload?: string, errors: CborValueError[] } {
-  const { value: read, errors } = toJsValue(field, value)
-  if (errors.length > 0) return { errors }
+// All nested choices and groups share one search limit per import.
+interface ImportBudget {
+  rows: number
+  steps: number
+  readOnly: boolean
+}
+const MAX_MATCH_STEPS = 65_536
 
-  try {
-    return { payload: bytesToBinaryString(CBOR.encode(read)), errors }
-  } catch (error) {
-    return { errors: [{ path: field.path, message: messageOf(error), kind: 'invalid' }] }
-  }
+function importBudget(readOnly = false): ImportBudget {
+  return { rows: MAX_FORM_ROWS, steps: MAX_MATCH_STEPS, readOnly }
 }
 
-/** Fill the fields of a shape from a decoded value */
-export function fromJsValue(field: CborField, js: unknown): CborValue {
-  const plain = untag(js, field)
+function fromItem(field: CborField, item: CborItem, budget = importBudget()): CborValue {
+  if (!budget.readOnly && (field.kind == 'choice' || field.kind == 'enum')) {
+    budget.rows -= field.options.length
+    if (budget.rows < 0) throw new Error(FORM_LIMIT_MESSAGE)
+  }
+  if (!field.tags?.length) return fromPlain(field, item, budget)
+  const tagWidths: CborTag['encodingWidth'][] = []
+  const plain = untag(item, field, tagWidths)
+  if (!plain) throw new Error(`expected ${field.type} at ${field.path}`)
+  return { ...fromPlain(field, plain, budget), tagWidths }
+}
+
+function fromPlain(field: CborField, plain: CborItem, budget: ImportBudget): CborValue {
+  const mismatch = () => new Error(`expected ${field.type} at ${field.path}`)
 
   switch (field.kind) {
     case 'bool':
-      return { kind: 'bool', on: plain === true }
+      if (typeof plain.toJS() != 'boolean') throw mismatch()
+      return { kind: 'bool', on: plain.toJS() === true }
 
     case 'const':
-      return { kind: 'const' }
+      if (!matchesLiteral(field.value, plain)) throw mismatch()
+      return { kind: 'const', source: plain }
 
     case 'enum': {
-      const index = field.options.findIndex(option => sameValue(option.value, plain))
-      return { kind: 'enum', index: index < 0 ? 0 : index }
+      const index = field.options.findIndex(option => matchesLiteral(option.value, plain))
+      if (index < 0) throw mismatch()
+      return { kind: 'enum', index, source: plain }
     }
 
     case 'choice': {
-      const option = field.options.findIndex(candidate => fits(candidate, js))
-      const index = option < 0 ? 0 : option
-      return { kind: 'choice', option: index, value: fromJsValue(field.options[index], js) }
+      let option = field.options.findIndex(candidate => fits(candidate, plain, budget))
+      // A non-negative int and a uint have the same encoding. Prefer the narrower match.
+      if (plain instanceof CborUint && field.options[option]?.kind == 'number') {
+        const unsigned = field.options.findIndex(f => f.kind == 'number' && f.integer && f.min === 0 && fits(f, plain, budget))
+        if (unsigned >= 0) option = unsigned
+      }
+      if (option < 0) throw mismatch()
+      return { kind: 'choice', option, value: fromItem(field.options[option], plain, budget) }
     }
 
     case 'map':
-      return { kind: 'rows', rows: mapRows(field.entries, plain) }
+    case 'array': {
+      if (!(plain instanceof CborArray || plain instanceof CborMap)) throw mismatch()
+      const size = plain instanceof CborArray ? plain.items.length : plain.entries.length
+      if (size > budget.rows) throw new Error(FORM_LIMIT_MESSAGE)
+      const members = membersOf(field, plain, budget)
+      if (!members) throw new Error(`expected a ${field.kind} at ${field.path}`)
+      budget.rows -= budget.readOnly ? members.length : containerSlots(field.entries, members)
+      if (budget.rows < 0) throw new Error(FORM_LIMIT_MESSAGE)
+      const rows = members.map(({ entry, key, value }) => {
+        const member = field.entries[entry]
+        return {
+          id: nextRowId++,
+          entry,
+          key: member.key?.kind == 'open' ? fromItem(member.key.field, key, budget) : undefined,
+          fixedKey: member.key?.kind == 'fixed' ? key : undefined,
+          value: fromItem(member.value, value, budget),
+        }
+      })
+      return { kind: 'rows', rows, indefiniteLength: plain.indefiniteLength, encodingWidth: plain.encodingWidth }
+    }
 
-    case 'array':
-      return { kind: 'rows', rows: arrayRows(field.entries, Array.isArray(plain) ? plain : []) }
+    case 'bytes': {
+      const bytes = plain.toJS()
+      if (!(bytes instanceof Uint8Array) || plain instanceof CborTag) throw mismatch()
+      return { kind: 'scalar', text: toHex(bytes), encoding: 'hex', source: plain }
+    }
 
-    case 'bytes':
-      return plain instanceof Uint8Array
-        ? { kind: 'scalar', text: toHex(plain), encoding: 'hex' }
-        : { kind: 'scalar', text: '', encoding: 'hex' }
+    case 'text': {
+      const text = plain.toJS()
+      if (typeof text != 'string') throw mismatch()
+      return { kind: 'scalar', text, source: plain }
+    }
 
-    case 'text':
-      return { kind: 'scalar', text: typeof plain == 'string' ? plain : '' }
-
-    case 'number':
-      return { kind: 'scalar', text: typeof plain == 'number' || typeof plain == 'bigint' ? `${plain}` : '' }
+    case 'number': {
+      if (!matchesNumberType(field, plain)) throw mismatch()
+      if (plain instanceof CborFloat) {
+        return { kind: 'scalar', text: floatText(plain), source: plain }
+      }
+      const n = numberValue(plain)
+      if (typeof n != 'number' && typeof n != 'bigint') throw mismatch()
+      return { kind: 'scalar', text: String(n), source: plain }
+    }
 
     default:
       // an `any` field is written the way the notation editor writes it
-      return { kind: 'scalar', text: notationOf(js) }
+      return { kind: 'scalar', text: formatCborItem(plain) }
   }
 }
 
-/** Fill the fields of a shape from diagnostic notation */
-export function fromNotation(field: CborField, text: string): { value: CborValue, error?: string } {
-  if (!text?.trim()) return { value: emptyValue(field) }
+/** An unfinished value has no notation. Rebind its rows by key when a refresh reorders a map. */
+function refreshDraft(previous: CborField, field: CborField, value: CborValue): CborValue {
+  // A draft has no wire representation to re-import if its tags change.
+  if (previous.tags?.join() !== field.tags?.join()) {
+    throw new Error(`The tags at ${field.path} changed during editing.`)
+  }
+  const changedNumber = previous.kind == 'number' && field.kind == 'number'
+    && (previous.integer !== field.integer || previous.big !== field.big
+      || previous.precisions?.join() !== field.precisions?.join())
+  // Rebind by encoded value, never by menu position or by reinterpreting digits.
+  if (changedNumber || value.kind == 'choice' || value.kind == 'enum' || value.kind == 'const') {
+    const errors: CborValueError[] = []
+    const item = readValue({ ...previous, check: undefined }, value, errors)
+    if (!errors.length) return fromItem(field, item)
+    if (changedNumber) throw new Error(`The number type at ${field.path} changed during editing.`)
+  }
+  if (value.kind == 'choice' && field.kind == 'choice' && previous.kind == 'choice') {
+    const old = previous.options[value.option]
+    const matches = field.options.filter(candidate => candidate.type == old.type && candidate.kind == old.kind)
+    if (matches.length != 1) throw new Error(`The choice ${old.type} changed during editing.`)
+    const option = field.options.indexOf(matches[0])
+    return { ...value, option, value: refreshDraft(old, field.options[option], value.value) }
+  }
+  if (field.kind != previous.kind) throw new Error('The field layout changed during editing.')
+  if (value.kind != 'rows' || !('entries' in previous) || !('entries' in field)) return value
+
+  const keys = field.kind == 'map' ? indexFixedKeys(field.entries) : undefined
+  const rows = value.rows.map(row => {
+    const old = previous.entries[row.entry]
+    let entry = row.entry
+    if (keys && old.key?.kind == 'fixed') {
+      const candidates = keys.get(literalKey(old.key.value))
+      if (!candidates?.includes(entry)) entry = candidates?.[0] ?? -1
+    }
+    const next = field.entries[entry]
+    if (!next || next.key?.kind != old.key?.kind || next.inlineGroup !== old.inlineGroup) {
+      throw new Error(`The field ${old.path} changed during editing.`)
+    }
+    const key = row.key && old.key?.kind == 'open' && next.key?.kind == 'open'
+      ? refreshDraft(old.key.field, next.key.field, row.key) : row.key
+    return { ...row, entry, key, value: refreshDraft(old.value, next.value, row.value) }
+  })
+  return { ...value, rows }
+}
+
+export function fromNotation(
+  field: CborField, text: string, pending?: { field: CborField, value: CborValue },
+): { value?: CborValue, error?: string } {
   try {
-    return { value: fromJsValue(field, CBOR.parse(text)) }
+    if (text?.trim()) return { value: fromItem(field, (field.parse ?? parseNotation)(text)) }
+    if (!pending) return { value: emptyValue(field) }
+    const value = refreshDraft(pending.field, field, pending.value)
+    if (formSize(field, value) > MAX_FORM_ROWS) throw new Error(FORM_LIMIT_MESSAGE)
+    return { value }
   } catch (error) {
-    return { value: emptyValue(field), error: messageOf(error) }
+    return { error: errorMessage(error) }
   }
 }
 
-/** Fill the fields of a shape from a payload as it arrived */
-export function fromPayload(field: CborField, payload: string): { value: CborValue, error?: string } {
-  if (!payload) return { value: emptyValue(field) }
+export function fromPayload(field: CborField, payload: string): { value?: CborValue, error?: string } {
   try {
-    return { value: fromJsValue(field, CBOR.decode(binaryStringToBytes(payload))) }
+    if (!payload) return { value: emptyValue(field) }
+    return { value: fromItem(field, wireCbor.fromCBOR(binaryStringToBytes(payload)), importBudget(true)) }
   } catch (error) {
-    return { value: emptyValue(field), error: messageOf(error) }
+    return { error: errorMessage(error) }
   }
 }
 
-/** Whether a decoded value could be what a field stands for */
-function fits(field: CborField, js: unknown): boolean {
-  const plain = untag(js, field)
+function matchesNumberType(field: Extract<CborField, { kind: 'number' }>, item: CborItem) {
+  if (item instanceof CborTag ? !field.big : field.big == 'required') return false
+  if (item instanceof CborFloat) return !field.integer && (!field.precisions || field.precisions.includes(precisionOf(item)))
+  return field.integer !== false
+}
+
+function fits(field: CborField, item: CborItem, budget: ImportBudget): boolean {
+  const plain = untag(item, field)
+  if (!plain) return false
+  const accepted = field.check?.(item)?.valid
+  if (accepted != null) return accepted
+  if (field.kind == 'any') return true
+  if (field.kind == 'choice') return field.options.some(option => fits(option, plain, budget))
+  if (plain instanceof CborArray) {
+    return field.kind == 'array' && matchArray(field.entries, plain.items, 'exact', budget).end != null
+  }
+  if (plain instanceof CborMap) {
+    return field.kind == 'map' && !!matchMap(field.entries, plain.entries, 'exact', budget)
+  }
+  const scalar = field.kind == 'number' ? numberValue(plain) : plain.toJS()
   switch (field.kind) {
     case 'text':
-      return typeof plain == 'string'
+      return typeof scalar == 'string'
     case 'number':
-      return typeof plain == 'number' || typeof plain == 'bigint'
+      if (typeof scalar != 'number' && typeof scalar != 'bigint') return false
+      return matchesNumberType(field, plain) && !outOfBounds(scalar, field)
     case 'bool':
-      return typeof plain == 'boolean'
+      return typeof scalar == 'boolean'
     case 'bytes':
-      return plain instanceof Uint8Array
+      return !(plain instanceof CborTag) && scalar instanceof Uint8Array
     case 'const':
-      return sameValue(field.value, plain)
+      return matchesLiteral(field.value, plain)
     case 'enum':
-      return field.options.some(option => sameValue(option.value, plain))
-    case 'array':
-      return Array.isArray(plain)
-    case 'map':
-      return isMapLike(plain)
-    case 'choice':
-      return field.options.some(option => fits(option, js))
+      return field.options.some(option => matchesLiteral(option.value, plain))
     default:
-      return true
+      return false
   }
 }
 
-function readValue(field: CborField, value: CborValue, errors: CborValueError[]): unknown {
-  return withTags(field, readPlain(field, value, errors))
+function readValue(field: CborField, value: CborValue, errors: CborValueError[], parse = parseNotation): CborItem {
+  const start = errors.length
+  const plain = readPlain(field, value, errors, parse)
+  const item = plain instanceof CborItem ? plain : CBOR.fromJS(plain)
+  const tagged = field.tags?.reduceRight<CborItem>((inner, tag, i) =>
+    new CborTag(tag, inner, { encodingWidth: value.tagWidths?.[i] }), item) ?? item
+  if (errors.length == start && field.check && value.kind != 'rows' && value.kind != 'choice') {
+    const error = field.check(tagged)?.errors[0]
+    if (error) {
+      const empty = value.kind == 'scalar' && !value.text
+      if (empty) unfilled(errors, field.path, error)
+      else fail(errors, field.path, error)
+    }
+  }
+  for (let i = start; i < errors.length; i++) errors[i].target ??= value
+  return tagged
 }
 
-function readPlain(field: CborField, value: CborValue, errors: CborValueError[]): unknown {
+function readPlain(field: CborField, value: CborValue, errors: CborValueError[], parse: (text: string) => CborItem): unknown {
   switch (field.kind) {
     case 'const':
-      return field.value
+      return literalValue(field.value, value)
 
     case 'bool':
       return value.kind == 'bool' ? value.on : false
@@ -271,24 +390,24 @@ function readPlain(field: CborField, value: CborValue, errors: CborValueError[])
     case 'enum': {
       const option = value.kind == 'enum' ? field.options[value.index] : undefined
       if (!option) return unfilled(errors, field.path, 'pick one of the values the schema allows')
-      return option.value
+      return literalValue(option.value, value)
     }
 
     case 'choice': {
       if (value.kind != 'choice') return unfilled(errors, field.path, 'pick one of the types the schema allows')
       const option = field.options[value.option]
       if (!option) return unfilled(errors, field.path, 'pick one of the types the schema allows')
-      return readValue(option, value.value, errors)
+      return readValue(option, value.value, errors, parse)
     }
 
     case 'map':
-      return readMap(field.entries, value, errors)
+      return readMap(field.entries, value, errors, parse)
 
     case 'array':
-      return readArray(field.entries, value, errors)
+      return readArray(field.entries, value, errors, parse)
 
     case 'text':
-      return readText(field, value, errors)
+      return readText(value)
 
     case 'number':
       return readNumber(field, value, errors)
@@ -297,49 +416,60 @@ function readPlain(field: CborField, value: CborValue, errors: CborValueError[])
       return readBytes(field, value, errors)
 
     default:
-      return readAny(field, value, errors)
+      return readAny(field, value, errors, parse)
   }
 }
 
-function readMap(entries: CborEntry[], value: CborValue, errors: CborValueError[]): unknown {
+/** An edited container can outgrow its original length prefix. */
+function containerEncoding(value: CborRowsValue, length: number) {
+  const width = value.encodingWidth
+  if (width == null) return value
+  const max = width == 'i' ? 23 : [0xff, 0xffff, 0xffffffff, Infinity][width]
+  return length <= max ? value : undefined
+}
+
+function readMap(entries: CborEntry[], value: CborValue, errors: CborValueError[], parse: (text: string) => CborItem): unknown {
   if (value.kind != 'rows') return fail(errors, entries[0]?.path ?? '$', 'expected the members of a map')
 
-  const pairs: [unknown, unknown][] = []
+  const pairs: [CborItem, CborItem][] = []
   for (const row of value.rows) {
     const entry = entries[row.entry]
     if (!entry) continue
+    const item = readValue(entry.value, row.value, errors, parse)
+    if (entry.inlineGroup && item instanceof CborMap) {
+      pairs.push(...item.entries)
+      continue
+    }
     const key = entry.key
     const written = key?.kind == 'open'
-      ? readValue(key.field, row.key ?? emptyValue(key.field), errors)
-      : key?.kind == 'fixed' ? key.value : undefined
-    pairs.push([written, readValue(entry.value, row.value, errors)])
+      ? readValue(key.field, row.key ?? emptyValue(key.field), errors, parse)
+      : row.fixedKey ?? (key?.value instanceof CborItem ? key.value : CBOR.fromJS(key?.value))
+    pairs.push([written, item])
   }
   checkOccurrences(entries, value.rows, errors)
 
-  // a map whose keys are all distinct text reads as an object, which is how
-  // notation and JSON write it; anything else has to keep its pairs
-  const keys = pairs.map(([key]) => key)
-  if (keys.every(key => typeof key == 'string') && new Set(keys).size == keys.length) {
-    return Object.fromEntries(pairs as [string, unknown][])
-  }
-  const map = new CBOR.MapEntries()
-  for (const pair of pairs) map.push(pair)
-  return map
+  return new CborMap(pairs, containerEncoding(value, pairs.length))
 }
 
-function readArray(entries: CborEntry[], value: CborValue, errors: CborValueError[]): unknown {
+function readArray(entries: CborEntry[], value: CborValue, errors: CborValueError[], parse: (text: string) => CborItem): unknown {
   if (value.kind != 'rows') return fail(errors, entries[0]?.path ?? '$', 'expected the items of an array')
   checkOccurrences(entries, value.rows, errors)
 
-  return value.rows
+  const items = value.rows
     .filter(row => entries[row.entry])
-    .map(row => readValue(entries[row.entry].value, row.value, errors))
+    .flatMap(row => {
+      const entry = entries[row.entry]
+      const item = readValue(entry.value, row.value, errors, parse)
+      return entry.inlineGroup && item instanceof CborArray ? item.items : item
+    })
+  return new CborArray(items, containerEncoding(value, items.length))
 }
 
-/** The schema says how many times a member may appear: hold the fields to it */
 function checkOccurrences(entries: CborEntry[], rows: CborRow[], errors: CborValueError[]): void {
+  const counts = entries.map(() => 0)
+  for (const row of rows) counts[row.entry]++
   entries.forEach((entry, index) => {
-    const count = rows.filter(row => row.entry == index).length
+    const count = counts[index]
     if (count < entry.occur.min) {
       unfilled(errors, entry.path, `'${entry.label}' is needed ${entry.occur.min} time(s), not ${count}`)
     }
@@ -349,50 +479,75 @@ function checkOccurrences(entries: CborEntry[], rows: CborRow[], errors: CborVal
   })
 }
 
-function readText(field: Extract<CborField, { kind: 'text' }>, value: CborValue, errors: CborValueError[]): unknown {
+function readText(value: CborValue): unknown {
   const text = value.kind == 'scalar' ? value.text : ''
-  if (field.maxLength != null && text.length > field.maxLength) {
-    return fail(errors, field.path, lengthMessage(field, 'characters'))
-  }
-  if (field.minLength != null && text.length < field.minLength) {
-    return text.length == 0
-      ? unfilled(errors, field.path, lengthMessage(field, 'characters'))
-      : fail(errors, field.path, lengthMessage(field, 'characters'))
-  }
-  if (field.pattern && !matches(field.pattern, text)) {
-    // a field nobody has typed in does not match anything, which says nothing
-    // about the writer: it is unfinished, not wrong
-    return text.length == 0
-      ? unfilled(errors, field.path, `${field.pattern} is what goes here`)
-      : fail(errors, field.path, `does not match ${field.pattern}`)
-  }
-  return text
+  return value.kind == 'scalar' && value.source?.toJS() === text ? value.source : text
+}
+
+/** Tags 2 and 3 can also encode integers small enough for major types 0 and 1. */
+function numberValue(item: CborItem): unknown {
+  if (item instanceof CborTag) return bignumValue(item.tag, item.content)
+  return item.toJS({ integerAs: 'bigint' })
+}
+
+function literalValue(literal: unknown, value: CborValue) {
+  const source = value.kind == 'enum' || value.kind == 'const' ? value.source : undefined
+  return source && matchesLiteral(literal, source) ? source : literal
+}
+
+/** Without an explicit width the library uses the shortest exact encoding. */
+function precisionOf(item: CborFloat): FloatPrecision {
+  if (item.precision) return item.precision
+  const size = item.toCBOR().length
+  return size == 3 ? 'half' : size == 5 ? 'single' : 'double'
+}
+
+function parseInteger(text: string): bigint | undefined {
+  const match = /^([+-]?)(\d+|0x[\da-f]+|0o[0-7]+|0b[01]+)$/i.exec(text)
+  if (!match) return
+  const [, sign, digits] = match
+  return sign == '-' ? -BigInt(digits) : BigInt(digits)
 }
 
 function readNumber(field: Extract<CborField, { kind: 'number' }>, value: CborValue, errors: CborValueError[]): unknown {
-  const text = (value.kind == 'scalar' ? value.text : '').trim()
+  const scalar = value.kind == 'scalar' ? value : undefined
+  const text = scalar?.text.trim()
   if (!text) return unfilled(errors, field.path, 'a number is needed here')
+  const source = scalar.source && matchesNumberType(field, scalar.source) ? scalar.source : undefined
 
-  if (field.integer) {
-    let asBig: bigint
-    try {
-      asBig = BigInt(text)
-    } catch {
-      return fail(errors, field.path, 'a whole number is needed here')
+  // Parse integer literals before converting to a float. Number() can lose digits
+  // even when the input is hexadecimal, octal or binary.
+  const integer = parseInteger(text)
+  if (field.integer && integer == null) return fail(errors, field.path, 'a whole number is needed here')
+
+  if (integer != null && field.integer !== false) {
+    if (outOfBounds(integer, field)) return fail(errors, field.path, boundsMessage(field))
+    // Major types 0 and 1 have a 64-bit argument. Larger integers require tags 2 or 3.
+    const large = needsBignum(integer)
+    if (!field.big && large) {
+      return fail(errors, field.path, `outside the CBOR integer range for ${field.type}`)
     }
-    // compare on bigint when the value cannot be represented exactly as a number
-    if (field.big || !isSafe(asBig)) {
-      if (outOfBoundsBigInt(asBig, field)) return fail(errors, field.path, boundsMessage(field))
-      return asBig
-    }
-    if (outOfBounds(Number(asBig), field)) return fail(errors, field.path, boundsMessage(field))
-    return Number(asBig)
+    if (source && numberValue(source) === integer) return source
+    const tag = source instanceof CborTag ? source : undefined
+    return field.big == 'required' || tag ? bignumTag(integer, tag) : integer
   }
 
-  const asNumber = Number(text)
-  if (!Number.isFinite(asNumber)) return fail(errors, field.path, 'a number is needed here')
-  if (outOfBounds(asNumber, field)) return fail(errors, field.path, boundsMessage(field))
-  return asNumber
+  const n = integer === 0n && text.startsWith('-') ? -0 : Number(integer ?? text)
+  if (Number.isNaN(n) && text != 'NaN') return fail(errors, field.path, 'a number is needed here')
+  const exact = integer == null ? floatRoundTrips(text, n) : Number.isFinite(n) && BigInt(n) === integer
+  if (!exact) {
+    return fail(errors, field.path, `cannot represent this number exactly as ${field.type}`)
+  }
+  if (outOfBounds(n, field)) return fail(errors, field.path, boundsMessage(field))
+  if (source instanceof CborFloat && Object.is(source.value, n)) return source
+  const float = new CborFloat(n)
+  if (!field.precisions) return float
+  const widths: FloatPrecision[] = ['half', 'single', 'double']
+  const needed = precisionOf(float)
+  if (field.precisions.includes(needed)) return float
+  const precision = field.precisions.find(p => widths.indexOf(p) > widths.indexOf(needed))
+  if (!precision) return fail(errors, field.path, `cannot represent this number exactly as ${field.type}`)
+  return new CborFloat(n, { precision })
 }
 
 function readBytes(field: Extract<CborField, { kind: 'bytes' }>, value: CborValue, errors: CborValueError[]): unknown {
@@ -403,125 +558,238 @@ function readBytes(field: Extract<CborField, { kind: 'bytes' }>, value: CborValu
   try {
     bytes = decodeBytes(text, encoding)
   } catch (error) {
-    return fail(errors, field.path, messageOf(error))
+    return fail(errors, field.path, errorMessage(error))
   }
-  if (field.maxLength != null && bytes.length > field.maxLength) {
-    return fail(errors, field.path, lengthMessage(field, 'bytes'))
-  }
-  if (field.minLength != null && bytes.length < field.minLength) {
-    return bytes.length == 0
-      ? unfilled(errors, field.path, lengthMessage(field, 'bytes'))
-      : fail(errors, field.path, lengthMessage(field, 'bytes'))
-  }
-  return bytes
+  const source = value.kind == 'scalar' ? value.source : undefined
+  const original = source?.toJS()
+  return original instanceof Uint8Array && original.length == bytes.length && bytes.every((b, i) => b == original[i])
+    ? source : bytes
 }
 
-/** What a length bound asks for, said as the schema means it */
-function lengthMessage(field: { minLength?: number, maxLength?: number }, unit: string): string {
-  const { minLength: min, maxLength: max } = field
-  if (min != null && min == max) return `exactly ${min} ${unit}`
-  if (min != null && max != null) return `between ${min} and ${max} ${unit}`
-  if (max != null) return `at most ${max} ${unit}`
-  return `at least ${min} ${unit}`
-}
-
-function readAny(field: CborField, value: CborValue, errors: CborValueError[]): unknown {
+function readAny(field: CborField, value: CborValue, errors: CborValueError[], parse: (text: string) => CborItem): unknown {
   const text = (value.kind == 'scalar' ? value.text : '').trim()
   if (!text) return unfilled(errors, field.path, 'a value is needed here, written as CBOR text')
   try {
-    return CBOR.parse(text)
+    return parse(text)
   } catch (error) {
-    return fail(errors, field.path, messageOf(error))
+    return fail(errors, field.path, errorMessage(error))
   }
 }
 
-/** Put back the tags the schema wraps the value in, innermost last */
-function withTags(field: CborField, value: unknown): unknown {
-  if (!field.tags?.length) return value
-  return field.tags.reduceRight<unknown>((inner, tag) => CBOR.Tag.set(inner, BigInt(tag)), value)
-}
-
-/** Take off the tags the schema knows about, to reach the value they carry */
-function untag(value: unknown, field: CborField): unknown {
-  let plain = value
-  for (let i = 0; i < (field.tags?.length ?? 0); i++) {
-    if (CBOR.Tag.get(plain) == null) break
-    plain = CBOR.Tag.getValue(plain)
+function untag(item: CborItem, field: CborField, widths?: CborTag['encodingWidth'][]): CborItem | undefined {
+  for (const tag of field.tags ?? []) {
+    if (!(item instanceof CborTag) || item.tag !== BigInt(tag)) return undefined
+    widths?.push(item.encodingWidth)
+    item = item.content
   }
-  return plain
+  return item
 }
 
-function mapRows(entries: CborEntry[], js: unknown): CborRow[] {
-  const pairs = pairsOf(js)
-  const rows: CborRow[] = []
-  const taken = new Set<number>()
+/** Matching alternatives and filling the form use the same assignment of items to entries. */
+interface Member { entry: number, key?: CborItem, value: CborItem }
 
-  entries.forEach((entry, index) => {
-    const named = entry.key
-    if (named?.kind != 'fixed') return
-    pairs.forEach(([key, value], position) => {
-      if (taken.has(position) || !sameValue(named.value, key)) return
-      taken.add(position)
-      rows.push({ id: nextRowId++, entry: index, value: fromJsValue(entry.value, value) })
-    })
+function membersOf(field: Extract<CborField, { kind: 'map' | 'array' }>, item: CborItem, budget: ImportBudget): Member[] | undefined {
+  if (field.kind == 'array' && item instanceof CborArray) return matchArray(field.entries, item.items, 'fields', budget).rows
+  if (field.kind == 'map' && item instanceof CborMap) {
+    const rows = matchMap(field.entries, item.entries, 'fields', budget)
+    if (!rows) throw new Error('map contains keys not represented by the schema')
+    return rows
+  }
+}
+
+/** Alternatives can declare the same typed key with different values. */
+function indexFixedKeys(entries: CborEntry[]) {
+  const fixedKeys = new Map<unknown, number[]>()
+  entries.forEach(({ key }, index) => {
+    if (key?.kind != 'fixed') return
+    const id = literalKey(key.value)
+    const candidates = fixedKeys.get(id)
+    if (candidates) candidates.push(index)
+    else fixedKeys.set(id, [index])
   })
-
-  // whatever the schema did not name belongs to the member it left open
-  const open = entries.findIndex(entry => entry.key?.kind == 'open')
-  if (open >= 0) {
-    const entry = entries[open]
-    pairs.forEach(([key, value], position) => {
-      if (taken.has(position)) return
-      taken.add(position)
-      rows.push({
-        id: nextRowId++,
-        entry: open,
-        key: entry.key?.kind == 'open' ? fromJsValue(entry.key.field, key) : undefined,
-        value: fromJsValue(entry.value, value),
-      })
-    })
-  }
-  return rows.sort((first, second) => first.entry - second.entry)
+  return fixedKeys
 }
 
-function arrayRows(entries: CborEntry[], items: unknown[]): CborRow[] {
-  const rows: CborRow[] = []
-  let position = 0
+function matchMap(
+  entries: CborEntry[], pairs: [CborItem, CborItem][], mode: 'exact' | 'fields', budget: ImportBudget,
+): Member[] | undefined {
+  if (!pairs.length && mode == 'fields') return []
+  const fixed = indexFixedKeys(entries)
+  const dynamic = entries.flatMap((e, i) => e.key?.kind == 'open' || e.inlineGroup ? [i] : [])
+  const slots = entries.map<MapSlot>(({ occur, key }) => ({
+    ...occur, preferred: key?.kind == 'fixed', candidates: [], next: 0,
+  }))
+  const fallback: number[] = []
 
-  entries.forEach((entry, index) => {
-    const remaining = minimumOf(entries.slice(index + 1))
-    let count = 0
-    while (
-      position < items.length
-      && (count < entry.occur.min || items.length - position > remaining)
-      && (entry.occur.max == null || count < entry.occur.max)
-      && (count < entry.occur.min || fits(entry.value, items[position]))
-    ) {
-      rows.push({ id: nextRowId++, entry: index, value: fromJsValue(entry.value, items[position]) })
-      position++
-      count++
+  for (const [p, pair] of pairs.entries()) {
+    const [key, value] = pair
+    const bigKey = key instanceof CborTag ? bignumValue(key.tag, key.content) : undefined
+    const keys = fixed.size ? fixed.get(literalKey(key)) ?? (needsBignum(bigKey) ? fixed.get(bigKey) : undefined) ?? [] : []
+    const cut = keys.find(i => entries[i].cut)
+    const options = keys.concat(cut == null ? dynamic : dynamic.filter(i => i < cut))
+    if (!options.length) return
+    fallback.push(options[0])
+    for (const index of options) {
+      spendStep(budget)
+      const entry = entries[index]
+      if (mode == 'exact' || options.length > 1) {
+        if (entry.key?.kind == 'open' && !fits(entry.key.field, key, budget)) continue
+        if (!fits(entry.value, entry.inlineGroup ? new CborMap([pair]) : value, budget)) continue
+      }
+      slots[index].candidates.push(p)
     }
+  }
+
+  const owner = assignPairs(slots, pairs.length, mode, budget)
+  if (!owner) return
+  // Keep wire order and leave invalid values editable in Fields.
+  return pairs.map((pair, p) => {
+    const entry = owner.get(p) ?? fallback[p]
+    return { entry, key: pair[0], value: entries[entry].inlineGroup ? new CborMap([pair]) : pair[1] }
   })
-  return rows
 }
 
-function minimumOf(entries: CborEntry[]): number {
-  return entries.reduce((total, entry) => total + entry.occur.min, 0)
+interface MapSlot extends CborOccur {
+  preferred: boolean
+  candidates: number[]
+  next: number
+}
+
+/** Fill required occurrences first. A pair can change owners only if the
+ * previous owner can replace it, possibly by moving another pair. */
+function assignPairs(slots: MapSlot[], size: number, mode: 'exact' | 'fields', budget: ImportBudget) {
+  const owner = new Map<number, number>()
+  function claim(index: number, seen = new Set<number>()): boolean {
+    if (seen.has(index)) return false
+    seen.add(index)
+    const slot = slots[index]
+    // Once assigned, a pair never becomes free again.
+    while (slot.next < slot.candidates.length) {
+      const pair = slot.candidates[slot.next++]
+      if (!owner.has(pair)) {
+        owner.set(pair, index)
+        return true
+      }
+    }
+    for (const pair of slot.candidates) {
+      spendStep(budget)
+      if (claim(owner.get(pair), seen)) {
+        owner.set(pair, index)
+        return true
+      }
+    }
+    return false
+  }
+
+  for (const [index, { min }] of slots.entries()) {
+    for (let n = 0; n < min; n++) {
+      if (claim(index)) continue
+      if (mode == 'exact') return
+      break
+    }
+  }
+  // Reserve fixed keys before wildcards, preferring slots with fewer candidates.
+  const optional = [...slots.entries()].filter(([, slot]) => slot.min != slot.max)
+  optional.sort(([, a], [, b]) => Number(b.preferred) - Number(a.preferred) || a.candidates.length - b.candidates.length)
+  for (const [index, { min, max = Infinity }] of optional) {
+    if (owner.size == size) break
+    for (let n = min; n < max && owner.size < size; n++) {
+      if (!claim(index)) break
+    }
+  }
+  if (mode == 'fields' || owner.size == size) return owner
+}
+
+function spendStep(budget: ImportBudget) {
+  if (--budget.steps < 0) throw new Error('Too many possible group matches. Use Text for this value.')
+}
+
+/** A group matches a prefix of the parent array. Its wrapper exists only in the form. */
+function groupAt(field: CborField, items: CborItem[], start: number, limit: number, budget: ImportBudget): CborArray | undefined {
+  let longest = start
+  for (const option of field.kind == 'choice' ? field.options : [field]) {
+    if (option.kind != 'array') continue
+    const { end } = matchArray(option.entries, items, 'prefix', budget, start, limit)
+    if (end != null && end > longest) longest = end
+  }
+  if (longest > start) return new CborArray(items.slice(start, longest))
+}
+
+function matchArray(
+  entries: CborEntry[], items: CborItem[], mode: 'exact' | 'prefix' | 'fields',
+  budget: ImportBudget, offset = 0, limit = items.length,
+) {
+  const rows: Member[] = []
+  const failed = new Set<string>()
+  // Leave at least one item per required row for the rest of the tuple.
+  const required = new Array<number>(entries.length + 1)
+  required[entries.length] = 0
+  for (let i = entries.length - 1; i >= 0; i--) required[i] = required[i + 1] + entries[i].occur.min
+
+  // A repeated choice can also match a later required field. Give items back
+  // until the rest of the tuple fits, remembering splits that already failed.
+  function assign(index: number, position: number, strict: boolean): number | undefined {
+    if (index == entries.length) return mode == 'prefix' || position == limit ? position : undefined
+    if (strict && position + required[index] > limit) return
+    const key = index + ':' + position
+    if (strict && failed.has(key)) return
+    const entry = entries[index]
+    const start = rows.length
+    const { min, max = Infinity } = entry.occur
+    const width = (item: CborItem) => entry.inlineGroup && item instanceof CborArray ? item.items.length : 1
+    const seen = entry.inlineGroup ? new Set<string>() : undefined
+    const last = strict ? limit - required[index + 1] : limit
+    let until = last
+    while (true) {
+      spendStep(budget)
+      const count = rows.length - start
+      if (position < until && count < max) {
+        const value = entry.inlineGroup ? groupAt(entry.value, items, position, until, budget) : items[position]
+        if (value && (entry.inlineGroup || !strict || fits(entry.value, value, budget))) {
+          const next = position + width(value)
+          // Partitions with the same end and repetition count have identical suffixes.
+          // After an unbounded group reaches its minimum, the count no longer matters.
+          if (seen) {
+            const repeats = max == Infinity ? Math.min(count + 1, min) : count + 1
+            const state = next + ':' + repeats
+            if (seen.has(state)) {
+              until = next - 1
+              continue
+            }
+            seen.add(state)
+          }
+          rows.push({ entry: index, value })
+          position = next
+          until = last
+          continue
+        }
+      }
+      if (!strict || count >= min) {
+        const end = assign(index + 1, position, strict)
+        if (!strict || end != null) return end
+      }
+      if (!count) break
+      // Retry a shorter group if its optional tail consumed the next row.
+      until = position - 1
+      position -= width(rows.pop().value)
+    }
+    failed.add(key)
+  }
+
+  // Fixed positions and a single trailing repetition need no search. Keep
+  // nonmatching items visible for validation when no valid split exists.
+  const grouped = entries.some(e => e.inlineGroup)
+  const ambiguous = entries.some((e, i) => i < entries.length - 1 && e.occur.min != e.occur.max)
+  const end = mode != 'fields' || grouped || ambiguous ? assign(0, offset, true) : undefined
+  if (mode == 'fields' && end == null) {
+    if (grouped) throw new Error('array items do not match the groups in the schema')
+    if (assign(0, offset, false) == null) throw new Error('array contains more items than the schema allows')
+  }
+  return { rows, end }
 }
 
 function requiredRows(entry: CborEntry, index: number): CborRow[] {
   return Array.from({ length: entry.occur.min }, () => rowOf(entry, index))
-}
-
-function pairsOf(js: unknown): [unknown, unknown][] {
-  if (js instanceof CBOR.MapEntries) return Array.from(js)
-  if (js instanceof Map) return Array.from(js)
-  if (js && typeof js == 'object' && !Array.isArray(js)) return Object.entries(js)
-  return []
-}
-
-function isMapLike(js: unknown): boolean {
-  return !!js && typeof js == 'object' && !Array.isArray(js) && !(js instanceof Uint8Array)
 }
 
 function fail(errors: CborValueError[], path: string, message: string): undefined {
@@ -529,51 +797,43 @@ function fail(errors: CborValueError[], path: string, message: string): undefine
   return undefined
 }
 
-/**
- * The fields worth marking, by path.
- *
- * A form opens with every field empty, and saying so in red at every one of
- * them tells the reader they have done something wrong before they have done
- * anything at all. Only a field holding something its schema will not take is
- * marked; what is merely unfilled is counted at the foot of the card instead.
- */
-export function markedFields(errors: CborValueError[]): Record<string, string> {
-  const marked: Record<string, string> = {}
-  for (const error of errors) {
-    if (error.kind == 'invalid' && !(error.path in marked)) marked[error.path] = error.message
+export function markedFields(errors: CborValueError[]): Map<CborValue, string> {
+  const marked = new Map<CborValue, string>()
+  for (const { kind, target, message } of errors) {
+    if (kind == 'invalid' && target && !marked.has(target)) marked.set(target, message)
   }
   return marked
 }
 
-/** A field nobody has reached yet: the form is unfinished, not wrong */
 function unfilled(errors: CborValueError[], path: string, message: string): undefined {
   errors.push({ path, message, kind: 'missing' })
   return undefined
 }
 
-function outOfBounds(value: number, field: Extract<CborField, { kind: 'number' }>): boolean {
-  return (field.min != null && value < field.min) || (field.max != null && value > field.max)
-}
-
-function outOfBoundsBigInt(value: bigint, field: Extract<CborField, { kind: 'number' }>): boolean {
-  const min = field.min != null ? BigInt(field.min) : null
-  const max = field.max != null ? BigInt(field.max) : null
-  return (min != null && value < min) || (max != null && value > max)
+function outOfBounds(value: number | bigint, field: Extract<CborField, { kind: 'number' }>): boolean {
+  return (field.min === 0 && value < 0) || (field.max === -1 && value >= 0)
 }
 
 function boundsMessage(field: Extract<CborField, { kind: 'number' }>): string {
-  if (field.min != null && field.max != null) return `between ${field.min} and ${field.max}`
-  if (field.min != null) return `${field.min} or more`
-  return `${field.max} or less`
+  return field.min === 0 ? '0 or more' : '-1 or less'
 }
 
-function matches(pattern: string, text: string): boolean {
-  try {
-    return new RegExp(pattern).test(text)
-  } catch {
-    // a pattern this engine cannot read is left for the CDDL verdict to judge
-    return true
+/** Change the display of a byte field without changing the payload. */
+export function reformatBytes(value: CborScalarValue, encoding: BytesEncoding): CborScalarValue {
+  const bytes = decodeBytes(value.text, value.encoding ?? 'hex')
+  let text: string
+  switch (encoding) {
+    case 'hex':
+      text = toHex(bytes)
+      break
+    case 'base64':
+      text = btoa(bytesToBinaryString(bytes))
+      break
+    case 'utf8':
+      text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes)
+      break
   }
+  return { ...value, encoding, text }
 }
 
 function decodeBytes(text: string, encoding: BytesEncoding): Uint8Array {
@@ -584,50 +844,28 @@ function decodeBytes(text: string, encoding: BytesEncoding): Uint8Array {
   if (hex.length % 2 != 0) throw new Error('a hex string needs two characters per byte')
   if (hex.length > 0 && !/^[0-9a-fA-F]+$/.test(hex)) throw new Error('only hex characters are allowed here')
 
-  const bytes = new Uint8Array(hex.length / 2)
-  for (let i = 0; i < bytes.length; i++) bytes[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16)
-  return bytes
+  return hexBytes(hex)
 }
 
-function toHex(bytes: Uint8Array): string {
-  let hex = ''
-  for (let i = 0; i < bytes.length; i++) hex += bytes[i].toString(16).padStart(2, '0')
-  return hex
-}
-
-function notationOf(js: unknown): string {
-  try {
-    return CBOR.stringify(js)
-  } catch {
-    return ''
+/** Compare CDDL literals by value and CBOR type while keeping the original item for writing. */
+export function literalKey(value: unknown): unknown {
+  if (value instanceof CborFloat) return value.value
+  if (value instanceof CborTag) {
+    const inner = literalKey(value.content)
+    return `tag:${value.tag}:${typeof inner}:${String(inner)}`
   }
+  if (value instanceof CborItem) value = value.toJS()
+  if (typeof value == 'number') return BigInt(value)
+  if (typeof value == 'string') return 'text:' + value
+  if (value instanceof Uint8Array) return 'bytes:' + toHex(value)
+  if (CBOR.Simple.is(value)) return 'simple:' + CBOR.Simple.get(value)
+  return value
 }
 
-function defaultText(value: unknown): string {
-  if (value == null) return ''
-  if (value instanceof Uint8Array) return toHex(value)
-  return `${value}`
-}
-
-function sameValue(left: unknown, right: unknown): boolean {
-  if (left === right) return true
-  if (typeof left == 'bigint' || typeof right == 'bigint') {
-    return isNumeric(left) && isNumeric(right) && BigInt(left as number) == BigInt(right as number)
+function matchesLiteral(value: unknown, item: CborItem): boolean {
+  if (value instanceof CborTag && !(item instanceof CborTag)) return false
+  if (typeof value == 'bigint' && needsBignum(value) && item instanceof CborTag) {
+    return bignumValue(item.tag, item.content) === value
   }
-  if (left instanceof Uint8Array && right instanceof Uint8Array) {
-    return left.length == right.length && left.every((byte, index) => byte == right[index])
-  }
-  return false
-}
-
-function isNumeric(value: unknown): boolean {
-  return typeof value == 'bigint' || (typeof value == 'number' && Number.isInteger(value))
-}
-
-function isSafe(value: bigint): boolean {
-  return value <= BigInt(Number.MAX_SAFE_INTEGER) && value >= BigInt(Number.MIN_SAFE_INTEGER)
-}
-
-function messageOf(error: unknown): string {
-  return error instanceof Error ? error.message : String(error)
+  return literalKey(value) === literalKey(item)
 }

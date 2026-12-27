@@ -92,6 +92,26 @@ func TestFileSystemCddlRepo_AllCreatesMissingDir(t *testing.T) {
 	require.DirExists(t, dir)
 }
 
+func TestSchemaEncodingAndRecovery(t *testing.T) {
+	repo, dir := setupRepo(t)
+	path := filepath.Join(dir, "orders", "broken.cddl")
+	writeFile(t, path, "broken = \"x\xff\"")
+	all, err := repo.All()
+	require.NoError(t, err)
+	require.Contains(t, all["orders/broken"].Error, "UTF-8")
+	require.Empty(t, all["orders/broken"].Content)
+	require.Equal(t, personCddl, all["simple"].Content)
+	_, err = repo.GetById("orders/broken")
+	require.ErrorIs(t, err, ErrInvalidUTF8)
+
+	const schema = "broken = \"é\"\r\n"
+	writeFile(t, path, "\uFEFF"+schema)
+	all, err = repo.All()
+	require.NoError(t, err)
+	require.Empty(t, all["orders/broken"].Error)
+	require.Equal(t, schema, all["orders/broken"].Content)
+}
+
 func TestFileSystemCddlRepo_GetById(t *testing.T) {
 	repo, _ := setupRepo(t)
 

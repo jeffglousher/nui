@@ -1,3 +1,4 @@
+import type { CddlSelection } from "@/types/Cbor"
 import { EditorRefProps } from "@/components/editor"
 import { MSG_FORMAT } from "@/utils/editor"
 import { ViewState, ViewStore } from "./viewBase"
@@ -19,6 +20,7 @@ const editorSetup = {
 	// 	}
 	// },
 	state: {
+		cddl: undefined as CddlSelection | undefined,
 		format: MSG_FORMAT.JSON,
 		formatsOpen: false,
 		editorRef: <EditorRefProps>null,
@@ -41,6 +43,7 @@ const editorSetup = {
 	},
 
 	mutators: {
+		setCddl: (cddl?: CddlSelection) => ({ cddl }),
 		setFormat: (value: MSG_FORMAT) => {
 			//format = value
 			return { format: value }

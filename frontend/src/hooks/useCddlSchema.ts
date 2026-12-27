@@ -1,6 +1,6 @@
-import { useState, useEffect, useMemo, useCallback } from "react"
+import { useState, useEffect, useMemo, useRef, useSyncExternalStore } from "react"
 import { CborDecodedData, CddlSchema } from "@/types/Cbor"
-import { decodeAndValidateCbor, getRulesFromSchema } from "@/utils/cbor"
+import { decodeAndValidateCbor, getRulesFromSchema, schemaId } from "@/utils/cbor"
 import { getTopicCache, probeSchemas, rememberedFor, resolveCbor } from "@/utils/cbor/resolve"
 import cddlSo from "@/stores/cddl"
 import { useStore } from "@priolo/jon"
@@ -9,8 +9,10 @@ interface UseCddlSchemaReturn {
   schemas: CddlSchema[]
   selectedSchemaId: string
   selectedRule: string
+  selectionError?: string
   decodedData: CborDecodedData | null
   isLoadingSchemas: boolean
+  schemaLoadError?: string
   showSchemaControls: boolean
   availableRules: string[]
   selectedSchema: CddlSchema | undefined
@@ -21,132 +23,116 @@ interface UseCddlSchemaReturn {
   autoDetectRule: () => void
 }
 
-function idOf(schema: CddlSchema): string {
-  return schema.id || schema.name
+interface Selection {
+  id: string
+  rule: string
+  payload?: string
+  subject?: string
 }
 
-/**
- * The schema and rule a card reads or writes a payload under.
- *
- * This is the card's hook: it holds a selection a person can change, and it is
- * the one place a subject is learned from. Rows of a message list do not use
- * it — they ask `resolveCbor` for the answer and render it.
- */
+export function useCddlPreference(subject?: string) {
+  const cache = getTopicCache()
+  useSyncExternalStore(cache.subscribe, () => cache.preferred(subject))
+}
+
 export function useCddlSchema(binaryData?: string, subject?: string): UseCddlSchemaReturn {
   
-  const { schemas, isLoading: isLoadingSchemas } = useStore(cddlSo)
-  const [selectedSchemaId, setSelectedSchemaId] = useState("")
-  const [selectedRule, setSelectedRule] = useState("")
+  const { schemas, isLoading: isLoadingSchemas, error: schemaLoadError } = useStore(cddlSo)
+  const [selection, setSelection] = useState<Selection | null>(null)
   const [showSchemaControls, setShowSchemaControls] = useState(false)
-  const [fromCache, setFromCache] = useState(false)
-  /** the selection was made in the UI, so nothing else may take it back */
-  const [isChosen, setIsChosen] = useState(false)
 
-  const selectedSchema = useMemo(
-    () => schemas.find(s => s.id === selectedSchemaId || s.name === selectedSchemaId),
-    [schemas, selectedSchemaId],
-  )
+  // Keep an explicit choice when typing a subject, but reset it on a new message.
+  const messageSubject = binaryData ? subject : undefined
+  const manual = selection?.payload === binaryData && selection?.subject === messageSubject ? selection : null
+  useEffect(() => {
+    if (selection && !manual) {
+      setSelection(null)
+      setShowSchemaControls(false)
+    }
+  }, [selection, manual])
 
-  const availableRules = useMemo(
-    () => selectedSchema ? getRulesFromSchema(selectedSchema) : [],
-    [selectedSchema],
-  )
+  useCddlPreference(manual ? undefined : subject)
+  const automatic = !manual && binaryData ? resolveCbor(binaryData, schemas, subject) : undefined
+  const suggested = automatic ?? (!manual && !binaryData ? rememberedFor(subject, schemas) : undefined)
+  const findSchema = (id: string) => schemas.find(schema => schemaId(schema) === id)
+  // Keep a remembered rule blocked while its file is broken (including across remounts),
+  // and release it immediately if the preference itself is cleared.
+  const pref = !manual && !binaryData ? getTopicCache().preferred(subject) : undefined
+  const activeRemembered = useRef<{ id: string, rule: string, subject?: string } | null>(null)
+  if (!pref || activeRemembered.current?.subject !== subject) activeRemembered.current = null
+  if (pref && suggested) {
+    activeRemembered.current = { id: schemaId(suggested.schema), rule: suggested.rule, subject }
+  }
+  const brokenPref = pref && findSchema(pref.schema)?.error
+    ? { id: pref.schema, rule: pref.messageType }
+    : null
+  const active = manual ?? activeRemembered.current ?? brokenPref
+  const selectedSchema = active ? findSchema(active.id) : suggested?.schema
+  const selectedSchemaId = selectedSchema ? schemaId(selectedSchema) : ""
+  const availableRules = selectedSchema ? getRulesFromSchema(selectedSchema) : []
+  // A temporarily unreadable file has no usable rules. Retain the choice for recovery.
+  const rule = active?.rule ?? suggested?.rule
+  const selectedRule = availableRules.includes(rule) ? rule : ""
+  const selectionError = active?.id && !selectedRule
+    ? selectedSchema?.error || `Cannot check ${active.id}${rule ? ' / ' + rule : ''}. Select a type or clear the schema.`
+    : undefined
 
-  const choose = useCallback((schema: CddlSchema | undefined, rule: string, cached: boolean) => {
-    setSelectedSchemaId(schema ? idOf(schema) : "")
-    setSelectedRule(rule)
-    setFromCache(cached)
-  }, [])
+  const choose = (id: string, rule: string) => {
+    setSelection({ id, rule, payload: binaryData, subject: messageSubject })
+    if (binaryData) setShowSchemaControls(true)
+  }
 
-  const autoDetectRule = useCallback(() => {
-    if (!binaryData || schemas.length == 0) return
-    // asking again means ignoring what the subject carried before, which is
-    // the only reason there is to ask
+  const chooseSchema = (id: string) => {
+    const schema = findSchema(id)
+    choose(id, schema ? getRulesFromSchema(schema)[0] ?? "" : "")
+  }
+
+  const autoDetectRule = () => {
+    if (!binaryData) return
     const found = probeSchemas(binaryData, schemas, subject)
-    if (!found) return
-    setIsChosen(true)
-    choose(found.schema, found.rule, false)
-  }, [binaryData, schemas, subject, choose])
+    if (found) choose(schemaId(found.schema), found.rule)
+  }
 
-  const chooseSchema = useCallback((id: string) => {
-    setIsChosen(true)
-    // the stem of the file is the message type people mean when they pick it
-    const schema = schemas.find(s => s.id === id || s.name === id)
-    choose(schema, schema ? getRulesFromSchema(schema)[0] ?? "" : "", false)
-  }, [schemas, choose])
+  const decodedData = useMemo(() => {
+    if (!binaryData) return null
+    return automatic?.decoded ?? decodeAndValidateCbor(binaryData, selectedSchema, selectedRule || undefined)
+  }, [automatic, binaryData, selectedSchema, selectedRule])
 
-  const chooseRule = useCallback((rule: string) => {
-    setIsChosen(true)
-    setSelectedRule(rule)
-    setFromCache(false)
-  }, [])
-
-  // a payload of its own is a new question: what was chosen for the last one
-  // says nothing about this one
-  useEffect(() => setIsChosen(false), [binaryData])
-
+  // Reloading files or changing a preference in another card only refreshes the display.
+  const learned = useRef<{ subject: string, payload: string }>(null)
   useEffect(() => {
-    // the subject of a message being written changes with every keystroke, and
-    // must not take away the rule its author picked
-    if (isChosen) return
-
-    setShowSchemaControls(false)
-
-    if (schemas.length == 0) {
-      choose(undefined, "", false)
-      return
-    }
-
-    // nothing to read yet: a payload being written takes the rule its subject
-    // carried last time, there being no payload to tell one rule from another
-    if (!binaryData) {
-      const remembered = rememberedFor(subject, schemas)
-      choose(remembered?.schema, remembered?.rule ?? "", !!remembered)
-      return
-    }
-
-    const answer = resolveCbor(binaryData, schemas, subject)
-
-    // the card is the one place a subject is learned from, so it is also the
-    // place a mapping that stopped holding is unlearned
-    if (answer.cacheStale && subject) getTopicCache().onDecodeFailed(subject)
-
-    choose(answer.schema, answer.rule ?? "", answer.fromCache)
-  }, [binaryData, schemas, subject, isChosen, choose])
-
-  const decodedData = useMemo(
-    () => binaryData
-      ? decodeAndValidateCbor(binaryData, selectedSchema, selectedRule || undefined)
-      : null,
-    [binaryData, selectedSchema, selectedRule],
-  )
-
-  useEffect(() => {
-    if (!decodedData || !subject || !selectedSchema || !selectedRule) return
-
+    if (learned.current?.subject === subject && learned.current?.payload === binaryData) return
+    learned.current = null
+    if (!automatic || !subject || !schemas.some(schema => !schema.error)) return
+    learned.current = { subject, payload: binaryData }
+    if (automatic.fromCache) return
     const cache = getTopicCache()
-    if (decodedData.valid === false) {
-      // a rule that does not hold is not the rule for this subject, however it
-      // was arrived at: a recalled one that has gone wrong has to lose ground
-      // or it would be recalled forever
-      cache.onDecodeFailed(subject)
-    } else if (decodedData.valid === true && !fromCache) {
-      cache.onSuccessfulDecode(subject, idOf(selectedSchema), selectedRule)
+    if (automatic.decoded.valid) cache.onSuccessfulDecode(subject, schemaId(automatic.schema), automatic.rule)
+    else if (automatic.cacheStale) cache.onDecodeFailed(subject)
+  }, [binaryData, subject, automatic, schemas])
+
+  // Trying another file says nothing about the remembered rule. Learn only a confirmed match.
+  const showControls = (show: boolean) => {
+    if (!show && manual && subject && decodedData?.valid) {
+      getTopicCache().onSuccessfulDecode(subject, selectedSchemaId, selectedRule)
     }
-  }, [decodedData, subject, selectedSchema, selectedRule, fromCache])
+    setShowSchemaControls(show)
+  }
 
   return {
     schemas,
     selectedSchemaId,
     selectedRule,
+    selectionError,
     decodedData,
     isLoadingSchemas,
+    schemaLoadError,
     showSchemaControls,
     availableRules,
     selectedSchema,
     setSelectedSchemaId: chooseSchema,
-    setSelectedRule: chooseRule,
-    setShowSchemaControls,
+    setSelectedRule: rule => choose(selectedSchemaId, rule),
+    setShowSchemaControls: showControls,
     refreshSchemas: cddlSo.refresh,
     autoDetectRule,
   }

@@ -1,37 +1,23 @@
 import { toJson } from "@/utils/editor"
-import { Children, FunctionComponent, useMemo } from "react"
+import { Fragment, FunctionComponent, useMemo } from "react"
 import TextRow from "../text/TextRow"
 import { binaryStringToString } from "../../../utils/string"
 
-
-
-const limLength = [8, 3, 2]
-const limitDeept = 2
-const limitArray = 2
+const limits = [8, 3, 2]
 
 interface Props {
 	text?: string
+	binary?: boolean
 }
 
-const JsonRow: FunctionComponent<Props> = ({
-	text,
-}) => {
-
-	// STORE
-
-	// HOOKs
-
-	// HANDLER
-
-	// RENDER
-	const  {json, success} = useMemo(()=> toJson(text), [text])
-	if ( !success ) return <TextRow text={text} error/>
-
-	return (
-		<div style={cssBody}>
-			<FormatObj json={json} deep={0} />
-		</div>
+const JsonRow: FunctionComponent<Props> = ({ text, binary }) => {
+	const { json, success } = useMemo(
+		() => toJson(binary && text ? binaryStringToString(text) : text),
+		[text, binary],
 	)
+	if (!success) return <TextRow text={text} error />
+
+	return <div style={cssBody}><FormatObj json={json} /></div>
 }
 
 export default JsonRow
@@ -42,77 +28,35 @@ const cssBody: React.CSSProperties = {
 	fontFamily: "monospace",
 }
 
-interface ObjPros {
-	json: any,
-	deep?: number,
-}
-const FormatObj: FunctionComponent<ObjPros> = ({ json, deep = 0 }) => {
-
-	if (deep > limitDeept) return "\u2026"
-	if (!json) return null
-
-	const ret = []
-	let index = 0
-	const isArray = Array.isArray(json)
-	let keys = Object.keys(json);
-
-	let lastIndex = keys.length - 1;
-	const limit = limLength[deep]
-
-	if (isArray && keys.length > limitArray) {
-		ret.push(<span style={cssArrayInfo}>{`\u2026${keys.length}`}</span>)
-
-	} else if (deep > 2) {
-		ret.push("\u2026")
-
-	} else {
-		for (let key in json) {
-
-			if (index >= limit) {
-				ret.push(<span>{"\u2026"}</span>)
-				break
-			}
-			let value = json[key]
-			const type = typeof value
-
-
-			// KEY
-			if (!isArray) ret.push(<span>{key}:</span>)
-
-
-			// VALUE
-			if (value == null) {
-				ret.push(<span style={cssNull}>null, </span>)
-			} else if (type === "object") {
-				ret.push(FormatObj({ json: value, deep: deep + 1 }))
-
-			} else if (type === "string") {
-				value = value.length > 8 ? `${binaryStringToString(value.substring(0, 8))}\u2026` : binaryStringToString(value)
-				ret.push(<span style={cssString}>"{value}"</span>)
-
-			} else if (type === "number") {
-				value = value.toString()
-				ret.push(<span style={cssNumber}>{value}</span>)
-
-			} else if (type === "boolean") {
-				value = value ? "\u2714" : "\u2716"
-				ret.push(json[key] 
-					? <span style={cssTrue}>&#x2714;, </span> 
-					: <span style={cssFalse}>&#x2716;</span>
-				)
-			}
-
-			if (index < lastIndex) ret.push(<span>, </span>)
-			index++
-		}
+function FormatObj({ json, deep = 0 }: { json: unknown, deep?: number }) {
+	if (json == null) return <span style={cssNull}>null</span>
+	if (typeof json == "number") return <span style={cssNumber}>{json}</span>
+	if (typeof json == "boolean") {
+		return <span style={json ? cssTrue : cssFalse}>{deep ? (json ? "✔" : "✖") : String(json)}</span>
 	}
+	if (typeof json == "string") {
+		const shown = json.length > 8 ? json.slice(0, 8).replace(/[\uD800-\uDBFF]$/, "") + "…" : json
+		return <span style={cssString}>{JSON.stringify(shown)}</span>
+	}
+	if (deep >= limits.length) return "…"
 
-
+	const array = Array.isArray(json)
+	const keys = Object.keys(json)
+	const limit = limits[deep]
 	return (
 		<span style={{ wordBreak: "break-all" }}>
-			<span style={cssBrackets(deep)}>{isArray ? "[" : "{"}</span>
-			{Children.toArray(ret)}
-			<span style={cssBrackets(deep)}>{isArray ? "]" : "}"}</span>
+			<span style={cssBrackets(deep)}>{array ? "[" : "{"}</span>
+			{array && keys.length > 2
+				? <span style={cssArrayInfo}>…{keys.length}</span>
+				: keys.slice(0, limit).map((key, index) => (
+					<Fragment key={key}>
+						{index > 0 && <span>, </span>}
+						{!array && <span>{key}:</span>}
+						<FormatObj json={json[key]} deep={deep + 1} />
+					</Fragment>
+				))}
+			{!array && keys.length > limit && ", …"}
+			<span style={cssBrackets(deep)}>{array ? "]" : "}"}</span>
 		</span>
 	)
 }

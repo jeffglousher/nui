@@ -1,5 +1,6 @@
 import { FunctionComponent } from "react"
 import { CddlSchema } from "@/types/Cbor"
+import { schemaId } from "@/utils/cbor"
 import { styles } from "./cbor.styles"
 
 interface SchemaSelectorProps {
@@ -8,6 +9,7 @@ interface SchemaSelectorProps {
   selectedRule: string
   availableRules: string[]
   isLoadingSchemas: boolean
+  schemaLoadError?: string
   onSchemaChange: (schemaId: string) => void
   onRuleChange: (rule: string) => void
   onRefreshSchemas: () => void
@@ -26,6 +28,7 @@ const SchemaSelector: FunctionComponent<SchemaSelectorProps> = ({
   selectedRule,
   availableRules,
   isLoadingSchemas,
+  schemaLoadError,
   onSchemaChange,
   onRuleChange,
   onRefreshSchemas,
@@ -40,44 +43,49 @@ const SchemaSelector: FunctionComponent<SchemaSelectorProps> = ({
       {isLoadingSchemas && (
         <div style={styles.statusMessage}>Loading CDDL schemas...</div>
       )}
+      {schemaLoadError && (
+        <div role="alert" style={styles.errorContainer}>
+          Could not load schemas. {schemaLoadError} {schemas.length > 0 && "Showing the previous files."}
+        </div>
+      )}
 
       <div style={styles.controlGroup}>
         {!compact && <label style={styles.controlLabel}>Schema:</label>}
         {schemas.length > 0 ? (
-          <>
-            <select
-              value={selectedSchemaId}
-              onChange={(e) => onSchemaChange(e.target.value)}
-              disabled={isLoadingSchemas}
-              style={styles.select}
-            >
-              <option value="">Select schema...</option>
-              {schemas.map((schema) => (
-                <option key={schema.id || schema.name} value={schema.id || schema.name}>
-                  {schema.name} {schema.error && "(Error)"}
-                </option>
-              ))}
-            </select>
-            <button
-              onClick={onRefreshSchemas}
-              disabled={isLoadingSchemas}
-              style={styles.buttonSmall}
-              title="look for .cddl files again"
-            >
-              {compact ? "\u21bb" : "Refresh"}
-            </button>
-          </>
-        ) : (
+          <select
+            aria-label="Schema"
+            value={selectedSchemaId}
+            onChange={(e) => onSchemaChange(e.target.value)}
+            disabled={isLoadingSchemas}
+            style={styles.select}
+          >
+            <option value="">Select schema...</option>
+            {schemas.map((schema) => (
+              <option key={schemaId(schema)} value={schemaId(schema)}>
+                {schema.name} {schema.error && "(Error)"}
+              </option>
+            ))}
+          </select>
+        ) : !isLoadingSchemas && !schemaLoadError && (
           <span style={styles.noSchemasMessage}>
             No schemas found. Place .cddl files in cddlschemas/default.
           </span>
         )}
+        <button
+          onClick={onRefreshSchemas}
+          disabled={isLoadingSchemas}
+          style={styles.buttonSmall}
+          title="look for .cddl files again"
+        >
+          {compact ? "\u21bb" : "Refresh"}
+        </button>
       </div>
 
       {selectedSchemaId && availableRules.length > 0 && (
         <div style={styles.controlGroup}>
           {!compact && <label style={styles.controlLabel}>Type:</label>}
           <select
+            aria-label="Message type"
             value={selectedRule}
             onChange={(e) => onRuleChange(e.target.value)}
             style={styles.select}

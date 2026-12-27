@@ -1,0 +1,105 @@
+{
+  "senml": {
+    "schema": "SenML-Pack = [1* record]\nrecord = {\n ? bn => tstr,\n ? bt => numeric,\n ? bu => tstr,\n ? bv => numeric,\n ? bs => numeric,\n ? bver => uint,\n ? n => tstr,\n ? u => tstr,\n ? s => numeric,\n ? t => numeric,\n ? ut => numeric,\n ? ( v => numeric //\n vs => tstr //\n vb => bool //\n vd => binary-value )\n * key-value-pair\n}\nkey-value-pair = ( label => value )\nlabel = non-b-label / b-label\nnon-b-label = tstr .regexp \"[A-Zac-z0-9][-_:.A-Za-z0-9]*\" / uint\nb-label = tstr .regexp \"b[-_:.A-Za-z0-9]+\" / nint\nvalue = tstr / binary-value / numeric / bool\nnumeric = number / decfrac",
+    "jsonLabels": "bver = \"bver\" n = \"n\" s = \"s\"\nbn = \"bn\" u = \"u\" t = \"t\"\nbt = \"bt\" v = \"v\" ut = \"ut\"\nbu = \"bu\" vs = \"vs\" vd = \"vd\"\nbv = \"bv\" vb = \"vb\"\nbs = \"bs\"\nbinary-value = tstr",
+    "cborLabels": "bver = -1 n = 0 s = 5\nbn = -2 u = 1 t = 6\nbt = -3 v = 2 ut = 7\nbu = -4 vs = 3 vd = 8\nbv = -5 vb = 4\nbs = -6\nbinary-value = bstr",
+    "text": "[{-2: \"urn:dev:ow:10e2073a0108006:\", -3: 1276020076.001, -4: \"A\", -1: 5, 0: \"voltage\", 1: \"V\", 2: 120.1}, {0: \"current\", 6: -5, 2: 1.2}, {0: \"current\", 6: -4, 2: 1.3}, {0: \"current\", 6: -3, 2: 1.4}, {0: \"current\", 6: -2, 2: 1.5}, {0: \"current\", 6: -1, 2: 1.6}, {0: \"current\", 6: 0, 2: 1.7}]",
+    "hex": "87a721781b75726e3a6465763a6f773a3130653230373361303130383030363a22fb41d303a15b00106223614120050067766f6c7461676501615602fb405e066666666666a3006763757272656e74062402fb3ff3333333333333a3006763757272656e74062302fb3ff4cccccccccccda3006763757272656e74062202fb3ff6666666666666a3006763757272656e74062102f93e00a3006763757272656e74062002fb3ff999999999999aa3006763757272656e74060002fb3ffb333333333333",
+    "packs": {
+      "8428:191, 8428:764, 8428:1366": [{"n":"urn:dev:ow:10e2073a01080063","u":"Cel","v":23.1}],
+      "8428:237": [{"n":"urn:dev:ow:10e2073a01080063","u":"Cel","t":1276020076,"v":23.5},{"n":"urn:dev:ow:10e2073a01080063","u":"Cel","t":1276020091,"v":23.6}],
+      "8428:250": [{"bn":"urn:dev:ow:10e2073a01080063","u":"Cel","t":1276020076,"v":23.5},{"u":"Cel","t":1276020091,"v":23.6}],
+      "8428:773, 8428:1335": [{"bn":"urn:dev:ow:10e2073a01080063:","n":"voltage","u":"V","v":120.1},{"n":"current","u":"A","v":1.2}],
+      "8428:795, 8428:1147": [{"bn":"urn:dev:ow:10e2073a0108006:","bt":1276020076.001,"bu":"A","bver":5,"n":"voltage","u":"V","v":120.1},{"n":"current","t":-5,"v":1.2},{"n":"current","t":-4,"v":1.3},{"n":"current","t":-3,"v":1.4},{"n":"current","t":-2,"v":1.5},{"n":"current","t":-1,"v":1.6},{"n":"current","v":1.7}],
+      "8428:812": [{"bn":"urn:dev:ow:10e2073a01080063","bt":1320067464,"bu":"%RH","v":21.2},{"t":10,"v":21.3},{"t":20,"v":21.4},{"t":30,"v":21.4},{"t":40,"v":21.5},{"t":50,"v":21.5},{"t":60,"v":21.5},{"t":70,"v":21.6},{"t":80,"v":21.7}],
+      "8428:847": [{"bn":"urn:dev:ow:10e2073a01080063","bt":1320067464,"bu":"%RH","v":20},{"u":"lon","v":24.30621},{"u":"lat","v":60.07965},{"t":60,"v":20.3},{"u":"lon","t":60,"v":24.30622},{"u":"lat","t":60,"v":60.07965},{"t":120,"v":20.7},{"u":"lon","t":120,"v":24.30623},{"u":"lat","t":120,"v":60.07966},{"u":"%EL","t":150,"v":98},{"t":180,"v":21.2},{"u":"lon","t":180,"v":24.30628},{"u":"lat","t":180,"v":60.07967}],
+      "8428:908": [{"n":"urn:dev:ow:10e2073a01080063","u":"%RH","t":1320067464,"v":20},{"n":"urn:dev:ow:10e2073a01080063","u":"lon","t":1320067464,"v":24.30621},{"n":"urn:dev:ow:10e2073a01080063","u":"lat","t":1320067464,"v":60.07965},{"n":"urn:dev:ow:10e2073a01080063","u":"%RH","t":1320067524,"v":20.3},{"n":"urn:dev:ow:10e2073a01080063","u":"lon","t":1320067524,"v":24.30622},{"n":"urn:dev:ow:10e2073a01080063","u":"lat","t":1320067524,"v":60.07965},{"n":"urn:dev:ow:10e2073a01080063","u":"%RH","t":1320067584,"v":20.7},{"n":"urn:dev:ow:10e2073a01080063","u":"lon","t":1320067584,"v":24.30623},{"n":"urn:dev:ow:10e2073a01080063","u":"lat","t":1320067584,"v":60.07966},{"n":"urn:dev:ow:10e2073a01080063","u":"%EL","t":1320067614,"v":98},{"n":"urn:dev:ow:10e2073a01080063","u":"%RH","t":1320067644,"v":21.2},{"n":"urn:dev:ow:10e2073a01080063","u":"lon","t":1320067644,"v":24.30628},{"n":"urn:dev:ow:10e2073a01080063","u":"lat","t":1320067644,"v":60.07967}],
+      "8428:942": [{"bn":"urn:dev:ow:10e2073a01080063:","n":"temp","u":"Cel","v":23.1},{"n":"label","vs":"Machine Room"},{"n":"open","vb":false},{"n":"nfc-reader","vd":"aGkgCg"}],
+      "8428:972": [{"bn":"2001:db8::2/","bt":1320078429,"n":"temperature","u":"Cel","v":25.2},{"n":"humidity","u":"%RH","v":30},{"bn":"2001:db8::1/","n":"temperature","u":"Cel","v":12.3},{"n":"humidity","u":"%RH","v":67}],
+      "8428:987": [{"bn":"urn:dev:ow:10e2073a01080063:"},{"n":"temp","u":"Cel","v":23.1},{"n":"heat","u":"/","v":1},{"n":"fan","u":"/","v":0}],
+      "8428:1003": [{"bt":1320078429,"bu":"/","n":"2001:db8::3","v":1},{"n":"2001:db8::4","v":1}],
+      "8428:1028": [{"bt":1320078429,"bu":"/","n":"2001:db8::3","v":0.5},{"n":"2001:db8::4","v":0.5},{"n":"2001:db8::3","t":0.1,"v":0},{"n":"2001:db8::4","t":0.1,"v":0}],
+      "8790:80": [{"bn":"2001:db8::2/3311/0/","n":"5850","vb":true},{"n":"5851","v":42},{"n":"5750","vs":"Ceiling light"}],
+      "8790:169": [{"bn":"2001:db8::2/3311/0/","n":"5850"},{"n":"5851"}],
+      "8790:176": [{"bn":"2001:db8::2/3311/0/","n":"5850","vb":true},{"n":"5851","v":42}],
+      "8790:200": [{"bn":"2001:db8::2/3311/0/","n":"5850","t":1276020091}],
+      "8790:266": [{"bn":"2001:db8::2/3311/0/","n":"5850","vb":false},{"n":"5851","v":10}],
+      "8790:274": [{"bn":"2001:db8::2/3311/0/","n":"5850","vb":false},{"n":"5851","v":10},{"n":"5750","vs":"Ceiling light"}],
+      "8790:283": [{"bn":"2001:db8::2/3311/0/","n":"5850","v":null},{"n":"5851","v":null}],
+      "9193:82": [{"bn":"urn:dev:ow:10e2073a01080063:","n":"temp","u":"Cel","v":7.1},{"n":"open","vb":false},{"n":"nfc-reader","vd":"aGkgCg"}],
+      "9193:111": [{"n":"nfc-reader","vd":"gmNmb28YKg","ct":"60"}],
+      "9193:256": [{"n":"nfc-reader","vd":"gmNmb28YKg","bct":"60","bt":1627430700},{"n":"nfc-reader","vd":"gmNiYXIYKw","t":10},{"n":"iris-photo","vd":"","ct":"image/png","t":10},{"n":"nfc-reader","vd":"gmNiYXoYLA","t":20}]
+    },
+    "contentFormats": [
+      "60",
+      "0",
+      "application/json",
+      "application/json@deflate",
+      "application/json@deflate@aes128gcm",
+      "text/csv",
+      "text/csv;header=present@gzip"
+    ]
+  },
+  "problem": {
+    "schema": "problem-details = non-empty<{\n ? &(title: -1) => oltext\n ? &(detail: -2) => oltext\n ? &(instance: -3) => ~uri\n ? &(response-code: -4) => uint .size 1\n ? &(base-uri: -5) => ~uri\n ? &(base-lang: -6) => tag38-ltag\n ? &(base-rtl: -7) => tag38-direction\n standard-problem-detail-entries\n custom-problem-detail-entries\n}>\nstandard-problem-detail-entries = (\n * nint => any\n)\ncustom-problem-detail-entries = (\n * (uint/~uri) => { + any => any }\n)\nnon-empty<M> = (M) .and ({ + any => any })\noltext = text / tag38\ntag38 = #6.38([tag38-ltag, text, ?tag38-direction])\ntag38-ltag = text .regexp \"[a-zA-Z]{1,8}(-[a-zA-Z0-9]{1,8})*\"\ntag38-direction = &(ltr: false, rtl: true, auto: null)",
+    "tunnel": "tunnel-7807 = {\n  ? &(type: 0) => ~uri\n  ? &(status: 1) => 0..999\n  * text => any\n}",
+    "extensions": [
+      "{ / title / -1: \"title of the error\", / detail / -2: \"detailed information about the error\", / instance / -3: \"coaps://pd.example/FA317434\", / response-code / -4: 128, / 4.00 / \"tag:3gpp.org,2022-03:TS29112\": { / cause / 0: \"machine-readable error cause\", / invalidParams / 1: [ [ / param / \"first parameter name\", / reason / \"must be a positive integer\" ], [ / param / \"second parameter name\" ] ], / supportedFeatures / 2: \"d34db33f\" } }",
+      "{ / title / -1: \"title of the error\", / detail / -2: \"detailed information about the error\", / instance / -3: \"coaps://pd.example/FA317434\", / response-code / -4: 128, / 4.00 / /4711 is made-up example key that is not actually registered:/ 4711: { / cause / 0: \"machine-readable error cause\", / invalidParams / 1: [ [ / param / \"first parameter name\", / reason / \"must be a positive integer\" ], [ / param / \"second parameter name\" ] ], / supportedFeatures / 2: \"d34db33f\" } }"
+    ],
+    "localized": [
+      {"text":"38([\"en\", \"Hello\"])","hex":"d8268262656e6548656c6c6f"},
+      {"text":"38([\"fr\", \"Bonjour\"])","hex":"d8268262667267426f6e6a6f7572"},
+      {"text":"38([\"he\", \"שלום\", true])","hex":"d8268362686568d7a9d79cd795d79df5"}
+    ],
+    "examples": {
+      "7807:181, 7807:851, 9457:174, 9457:785": {"type":"https://example.com/probs/out-of-credit","title":"You do not have enough credit.","detail":"Your current balance is 30, but that costs 50.","instance":"/account/12345/msgs/abc","balance":30,"accounts":["/account/12345","/account/67890"]},
+      "7807:205": {"type":"https://example.net/validation-error","title":"Your request parameters didn't validate.","invalid-params":[{"name":"age","reason":"must be a positive integer"},{"name":"color","reason":"must be 'green', 'red' or 'blue'"}]},
+      "7807:795, 9457:739": {"type":"https://example.com/probs/out-of-credit","title":"You do not have enough credit.","detail":"Your current balance is 30, but that costs 50.","instance":"https://example.net/account/12345/msgs/abc","balance":30,"accounts":["https://example.net/account/12345","https://example.net/account/67890"]},
+      "9457:209": {"type":"https://example.net/validation-error","title":"Your request is not valid.","errors":[{"detail":"must be a positive integer","pointer":"#/age"},{"detail":"must be 'green', 'red' or 'blue'","pointer":"#/profile/color"}]}
+    }
+  },
+  "wire": [
+    {"name":"RFC 9193 embedded data","schema":"data = [tstr, uint]","rule":"data","text":"[\"foo\",42]","hex":"8263666f6f182a"},
+    {"name":"RFC 9090 absolute OID","rule":"oid","schema":"oid = #6.111(bstr)","text":"111(h'608648016503040201')","hex":"d86f49608648016503040201"},
+    {"name":"RFC 9090 relative OID","rule":"roid","schema":"roid = #6.110(bstr)","text":"110(h'01011d')","hex":"d86e4301011d"},
+    {"name":"RFC 9090 distinguished name","rule":"dn","schema":"dn = #6.111([* {* bstr => tstr}])","text":"111([{ h'550406': \"US\" }, { h'550407': \"Los Angeles\", h'550408': \"CA\", h'550411': \"90013\" }, { h'550409': \"532 S Olive St\" }, { h'55040f': \"Public Park\", h'0992268993f22c640130': \"Pershing Square\" }])","hex":"d86f84a143550406625553a3435504076b4c6f7320416e67656c65734355040862434143550411653930303133a1435504096e3533322053204f6c697665205374a24355040f6b5075626c6963205061726b4a0992268993f22c6401306f5065727368696e6720537175617265"},
+    {"name":"RFC 9682 Unicode escapes in byte and text strings","rule":"start","schema":"start = [a, b, c, x, y, z]\na = \"D\\u{6f}mino's \\u{1F073} + \\u{2318}\"\nb = \"Domino's \\uD83C\\uDC73 + \\u2318\"\nc = \"Domino's 🁳 + ⌘\"\nx = 'D\\u{6f}mino\\u{27}s \\u{1F073} + \\u{2318}'\ny = 'Domino\\'s \\uD83C\\uDC73 + \\u2318'\nz = 'Domino\\'s 🁳 + ⌘'","hex":"8673446f6d696e6f277320f09f81b3202b20e28c9873446f6d696e6f277320f09f81b3202b20e28c9873446f6d696e6f277320f09f81b3202b20e28c9853446f6d696e6f277320f09f81b3202b20e28c9853446f6d696e6f277320f09f81b3202b20e28c9853446f6d696e6f277320f09f81b3202b20e28c98"}
+  ],
+  "cddl": [
+    {"rfc":8610,"rule":"unlimited-people","schema":"unlimited-people = [* person]\n one-or-two-people = [1*2 person]\n at-least-two-people = [2* person]\n person = (\n name: tstr,\n age: uint,\n )","inputs":["[\"roundlet\", 1047, \"psychurgy\", 2204, \"extrarhythmical\", 2231]","[]","[\"aluminize\", 212, \"climograph\", 4124]","[\"penintime\", 1513, \"endocarditis\", 4084, \"impermeator\", 1669,\n    \"coextension\", 865]"]},
+    {"rfc":8610,"rule":"PersonalData","schema":"PersonalData = {\n ? displayName: tstr,\n NameComponents,\n ? age: uint,\n * tstr => any\n }\n NameComponents = (\n ? firstName: tstr,\n ? familyName: tstr,\n )","inputs":["{\"familyName\": \"agust\", \"antiforeignism\": \"pretzel\", \"springbuck\": \"illuminatingly\", \"exuviae\": \"ephemeris\", \"kilometrage\": \"frogfish\"}"]},
+    {"rfc":8610,"rule":"located-samples","schema":"located-samples = {\n sample-point: int,\n samples: [+ float],\n * equipment-type => equipment-tolerances,\n }\n equipment-type = [name: tstr, manufacturer: tstr]\n equipment-tolerances = [+ [float, float]]","inputs":["{\"sample-point\":0,[\"p\",\"m\"]:[[0.0,1.0],[-2.5,3.5]],\"samples\":[2.0]}"]},
+    {"rfc":8610,"rule":"tcpflagbytes","schema":"tcpflagbytes = bstr .bits flags\n flags = &(\n fin: 8,\n syn: 9,\n rst: 10,\n psh: 11,\n ack: 12,\n urg: 13,\n ece: 14,\n cwr: 15,\n ns: 0,\n ) / (4..7)","inputs":["h'906d'","h'01fc'","h'8145'","h'01b7'","h'013d'","h'409f'","h'018e'","h'c05f'","h'01fa'","h'01fe'","h''","h'00'","h'000000'"]},
+    {"rfc":8610,"rule":"nai","schema":"nai = tstr .regexp \"[A-Za-z0-9]+@[A-Za-z0-9]+(\\\\.[A-Za-z0-9]+)+\"","inputs":["\"N1@CH57HF.4Znqe0.dYJRN.igjf\""]},
+    {"rfc":8610,"rule":"message","schema":"message = $message .within message-structure\n message-structure = [message_type, *message_option]\n message_type = 0..255\n message_option = any\n $message /= [3, dough: text, topping: [* text]]\n $message /= [4, noodles: text, sauce: text, parmesan: bool]","inputs":["[3,\"thin\",[\"olives\",\"cheese\"]]","[4,\"penne\",\"pesto\",false]"]},
+    {"rfc":9165,"rule":"rect","schema":"root = rect\ninterval<BASE> = (\n BASE => int\n (BASE .plus 1) => int\n ? (BASE .plus 2) => int\n)\nX = 0\nY = 3\nrect = {\n interval<X>\n interval<Y>\n}","inputs":["{0:0,1:1,3:3,4:4}"]},
+    {"rfc":9165,"rule":"c","schema":"c = \"foo\" .cat '\n  bar\n  baz\n'\n; on a system where the newline is \\n, is the same string as:\nb = \"foo\\n  bar\\n  baz\\n\"","inputs":["\"foo\\n  bar\\n  baz\\n\""]},
+    {"rfc":9165,"rule":"person","schema":"person = {\n ? name: text\n ? organization: text\n $$person-extensions\n * (text .feature \"further-person-extension\") => any\n}\n$$person-extensions //= (? bloodgroup: text)","inputs":["{\"name\":\"A\",\"bloodgroup\":\"O\"}"]},
+    {"rfc":9165,"rule":"allowed-types","schema":"allowed-types = number / text / bool / null\n / [* number] / [* text] / [* bool]\n / (any .feature \"allowed-type-extension\")","inputs":["[false,true]"]},
+    {"rfc":9682,"rule":"m","schema":"m = ct-tag<tstr>\nct-tag<content> = #6.<ct-tag-number>(content)\nct-tag-number = 1668546817..1668612095","inputs":["1668546817(\"example\")","1668612095(\"example\")"]},
+    {"rfc":9682,"rule":"foo","schema":"foo = h'\n   43424F52 ; \\'CBOR\\'\n   0A       ; LF, but don\\'t use CR!\n'","inputs":["h'43424f520a'"]}
+  ],
+  "equivalents": [
+    ["h'48656c6c6f20776f726c64'","h'48 65 6c 6c 6f 20 77 6f 72 6c 64'","h'4 86 56c 6c6f\n     20776 f726c64'"],
+    ["'hello world'","h'68656c6c6f20776f726c64'","h'68 65 6c /doubled l!/ 6c 6f /hello/\n     20 /space/\n     77 6f 72 6c 64' /world/"],
+    ["<<1>>","h'01'"],
+    ["<<1, 2>>","h'0102'"],
+    ["<<\"foo\", null>>","h'63666F6FF6'"],
+    ["<<>>","h''"],
+    ["\"Hello world\"","\"Hello \" \"world\"","\"Hello\" h'20' \"world\"","\"\" h'48656c6c6f20776f726c64' \"\""],
+    ["'Hello world'","'Hello ' 'world'","'Hello ' h'776f726c64'","'Hello' h'20' 'world'","'' h'48656c6c6f20776f726c64' '' b64''","h'4 86 56c 6c6f' h' 20776 f726c64'"],
+    ["4711","0x1267","0o11147","0b1001001100111"],
+    ["1.5","0x1.8p0","0x18p-4"]
+  ],
+  "skipped": [
+    {"rfc":9090,"rule":"country-rdn","control":".sdnvseq","schema":"country-rdn = {country-oid => country-value}\ncountry-oid = bytes .sdnvseq [85, 4, 6]\ncountry-value = text .size 2","text":"{h'550406':\"US\"}"},
+    {"rfc":9090,"rule":"country-rdn","control":".oid","schema":"country-rdn = {country-oid => country-value}\ncountry-oid = bytes .oid [2, 5, 4, 6]\ncountry-value = text .size 2","text":"{h'550406':\"US\"}"},
+    {"rfc":9165,"rule":"oid","control":".abnfb","schema":"oid = bytes .abnfb (\"oid\" .det cbor-tags-oid)\nroid = bytes .abnfb (\"roid\" .det cbor-tags-oid)\n\ncbor-tags-oid = '\n  oid = 1*arc\n  roid = *arc\n  arc = [nlsb] %x00-7f\n  nlsb = %x81-ff *%x80-ff\n'","text":"h'550406'"},
+    {"rfc":9165,"rule":"Tag0","control":".abnf","schema":"Tag1004 = #6.1004(text .abnf full-date)\n; for RFC 8949\nTag0 = #6.0(text .abnf date-time)\n\nfull-date = \"full-date\" .cat rfc3339\ndate-time = \"date-time\" .cat rfc3339\n\n; Note the trick of idiomatically starting with a newline, separating\n;   off the element in the concatenations above from the rule-list\nrfc3339 = '\n   date-fullyear   = 4DIGIT\n   date-month      = 2DIGIT  ; 01-12\n   date-mday       = 2DIGIT  ; 01-28, 01-29, 01-30, 01-31 based on\n                             ; month/year\n   time-hour       = 2DIGIT  ; 00-23\n   time-minute     = 2DIGIT  ; 00-59\n   time-second     = 2DIGIT  ; 00-58, 00-59, 00-60 based on leap sec\n                             ; rules\n   time-secfrac    = \".\" 1*DIGIT\n   time-numoffset  = (\"+\" / \"-\") time-hour \":\" time-minute\n   time-offset     = \"Z\" / time-numoffset\n\n   partial-time    = time-hour \":\" time-minute \":\" time-second\n                     [time-secfrac]\n   full-date       = date-fullyear \"-\" date-month \"-\" date-mday\n   full-time       = partial-time time-offset\n\n   date-time       = full-date \"T\" full-time\n' .det rfc5234-core\n\nrfc5234-core = '\n   DIGIT          =  %x30-39 ; 0-9\n   ; abbreviated here\n'","text":"0(\"2026-12-20T00:00:00Z\")"},
+    {"rfc":9741,"rule":"yang-json-sid","control":".base10","schema":"yang-json-sid = text .base10 (0..9223372036854775807)","text":"\"1\""},
+    {"rfc":9741,"rule":"any_alg","control":".printf","schema":"any_alg = hexlabel<1..20>\nhexlabel<K> = text .printf ([\"0x%04x\", K])","text":"\"0x1234\""},
+    {"rfc":9741,"rule":"embedded-claims","control":".json","schema":"embedded-claims = text .json claims\nclaims = {iss: text, exp: text}","text":"\"{\\\"iss\\\":\\\"x\\\",\\\"exp\\\":\\\"now\\\"}\""},
+    {"rfc":9741,"rule":"legacy-ip-address","control":".join","schema":"legacy-ip-address = text .join legacy-ip-address-elements\nlegacy-ip-address-elements = [bytetext, \".\", bytetext, \".\",\n                              bytetext, \".\", bytetext]\nbytetext = text .base10 byte\nbyte = 0..255","text":"\"192.0.2.1\""}
+  ]
+}

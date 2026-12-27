@@ -88,7 +88,7 @@ const MessageRow: FunctionComponent<Props> = ({
 			</div>
 
 			{{
-				[MSG_FORMAT.JSON]: <JsonRow text={message.payload} />,
+				[MSG_FORMAT.JSON]: <JsonRow text={message.payload} binary />,
 				[MSG_FORMAT.TEXT]: <TextRow text={message.payload} />,
 				[MSG_FORMAT.BASE64]: <Base64Cmp text={message.payload} maxChar={80} />,
 				[MSG_FORMAT.HEX]: <HexTable text={message.payload} maxRows={10} />,

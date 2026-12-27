@@ -54,6 +54,8 @@ func NewServer(port string, nui *Nui, l logging.Slogger, isDesktop bool) *App {
 	return app
 }
 
+const cddlFilePrefix = "/api/cddl/"
+
 func (a *App) registerHandlers() {
 
 	a.Get("/health", a.handleHealth)
@@ -123,8 +125,7 @@ func (a *App) registerHandlers() {
 
 	// CDDL schema read-only routes (schemas are loaded from filesystem)
 	a.Get("/api/cddl", a.HandleIndexCddlSchemas)
-	a.Get("/api/cddl/:id", a.HandleGetCddlSchema)
-	a.Get("/api/cddl/:id/content", a.HandleServeCddlContent)
+	a.Get(cddlFilePrefix+"+", a.HandleGetCddlSchema)
 
 	a.Use("/ws", func(c *fiber.Ctx) error {
 		if websocket.IsWebSocketUpgrade(c) {

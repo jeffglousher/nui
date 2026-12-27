@@ -36,6 +36,7 @@ const FieldShell: FunctionComponent<Props> = ({
   const notes = [
     field.type && `type ${field.type}`,
     field.tags?.length && `tag ${field.tags.join(" of ")}`,
+    field.defaultValue && `default when omitted ${field.defaultValue.label}`,
     occur && occurrenceOf(occur),
   ].filter(Boolean) as string[]
 
@@ -44,6 +45,8 @@ const FieldShell: FunctionComponent<Props> = ({
 
   return (
     <div style={styles.field}
+      role={label ? "group" : undefined}
+      aria-label={label}
       onFocus={() => setFocused(true)}
       onBlur={() => setFocused(false)}
       onMouseEnter={() => setHovered(true)}
